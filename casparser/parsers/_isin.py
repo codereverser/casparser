@@ -1,3 +1,6 @@
+import difflib
+import re
+import sqlite3
 from typing import Dict, Iterable, Optional, Tuple
 
 from casparser_isin import ISINDb, MFISINDb
@@ -95,3 +98,55 @@ def batch_equity_symbols(
             if data.symbol:
                 result[isin] = (data.symbol, data.exchange)
     return result
+
+
+def _scheme_name_similarity(a: str, b: str) -> float:
+    """Return token-sorted similarity in ``[0, 1]`` between two scheme names."""
+    ta = " ".join(sorted(re.findall(r"[a-z0-9]+", a.lower())))
+    tb = " ".join(sorted(re.findall(r"[a-z0-9]+", b.lower())))
+    if not ta or not tb:
+        return 0.0
+    return difflib.SequenceMatcher(None, ta, tb).ratio()
+
+
+def resolve_isin_by_amc_code(
+    amc_code: str,
+    scheme_name: str,
+    min_score: float = 0.55,
+) -> Optional[str]:
+    """Resolve an MF ISIN from ``amc_code`` and printed ``scheme_name``.
+
+    Fallback for CDSL MF holdings rows printed with an empty ISIN cell,
+    where the row still carries ``<CODE> - <Scheme Name>``. Queries
+    ``scheme WHERE amc_code = :code`` and picks the unique ISIN whose
+    name best matches ``scheme_name`` above ``min_score``.
+    """
+    code = amc_code.strip()
+    if not code or not scheme_name.strip():
+        return None
+    with MFISINDb() as db:
+        try:
+            rows = db.run_query(
+                "SELECT DISTINCT isin, name FROM scheme WHERE amc_code = :code",
+                {"code": code},
+            )
+        except (sqlite3.Error, ValueError, KeyError, TypeError):
+            return None
+    if not rows:
+        return None
+    best_score = 0.0
+    best_isins: set[str] = set()
+    for row in rows:
+        isin = row.get("isin")
+        name = row.get("name")
+        if not isin or not name:
+            continue
+        score = _scheme_name_similarity(scheme_name, name)
+        if score > best_score:
+            best_score = score
+            best_isins = {isin}
+        elif score == best_score:
+            best_isins.add(isin)
+    if best_score < min_score or len(best_isins) != 1:
+        return None
+    return next(iter(best_isins))
