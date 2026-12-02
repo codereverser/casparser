@@ -50,6 +50,7 @@ from casparser.types import (
 
 from . import pageobj
 from ._investor import extract_nsdl_cdsl_investor
+from ._isin import _scheme_name_similarity, resolve_isin_by_amc_code
 from .pageobj import Block
 
 # --- patterns ---
@@ -68,7 +69,11 @@ NUMERIC_RE = re.compile(r"^-?(?:[\d,]+(?:\.\d+)?|\.\d+)$")
 # only a line-break indicator, absent from the authoritative
 # "Folio No :" block).
 FOLIO_TAIL_RE = re.compile(r"\d+/\d+")
-# pdfium can return U+0002 for a line-ending hyphen, including in wrapped names.
+# Folio token when the ISIN cell is omitted: digits (at least 4) or `<digits>/<digits>`.
+MF_FOLIO_RE = re.compile(r"^\d{4,}(?:/\d+)?$")
+# Prefix of a malformed/partial ISIN cell so we don't treat a following folio as missing-ISIN.
+_PARTIAL_ISIN_RE = re.compile(r"^IN[EF9][0-9A-Z\x02\ufffe\u00ad\n]{3,}")
+# pdfium can return U+0002 (page-object API) or U+FFFE (text API) for a line-ending hyphen.
 LINE_END_HYPHEN = "\x02"
 
 PERIOD_RE = re.compile(
@@ -570,6 +575,19 @@ def parse_cdsl(
             if mf:
                 cur_account.mutual_funds.append(mf)
 
+    parse_warnings: List[str] = []
+    for ac in ordered_accounts:
+        holdings_sum = (
+            sum((e.value for e in ac.equities), Decimal(0))
+            + sum((m.value for m in ac.mutual_funds), Decimal(0))
+            + sum((b.value for b in ac.bonds), Decimal(0))
+        )
+        if abs(holdings_sum - ac.balance) > Decimal("0.01"):
+            parse_warnings.append(
+                f"{ac.type} ({ac.name}): parsed holdings value {holdings_sum} "
+                f"does not match statement balance {ac.balance}"
+            )
+
     return NSDLCASData(
         statement_period=period,
         accounts=ordered_accounts,
@@ -580,6 +598,7 @@ def parse_cdsl(
         ),
         file_type=file_type,
         nps=_parse_nps(blocks),
+        parse_warnings=parse_warnings,
     )
 
 
@@ -749,13 +768,66 @@ def _parse_holdings_row(block: Block) -> Optional[Tuple[str, str, Decimal, Decim
 
 def _wrapped_isin(text: str) -> Optional[str]:
     """Recover a wrapped ISIN from a single cell and verify its ISO 6166 check digit."""
-    joined = text.replace(LINE_END_HYPHEN + "\n", "")
+    joined = text.replace(LINE_END_HYPHEN + "\n", "").replace("\ufffe\n", "")
     if joined == text or not joined.isascii() or not ISIN_RE.fullmatch(joined):
         return None
     # Letters count as 10-35, then the Luhn check runs over the digits.
     digits = "".join(str(int(ch, 36)) for ch in joined)
     total = sum(sum(divmod(int(d) * (1 + i % 2), 10)) for i, d in enumerate(reversed(digits)))
     return joined if total % 10 == 0 else None
+
+
+def _split_scheme_code(name: str) -> Tuple[Optional[str], str]:
+    """Split ``'<CODE> - <Scheme Name>'`` into ``(code, scheme_name)``."""
+    m = re.match(r"^\s*([A-Z0-9]+(?:-[A-Z0-9]+)*)\s+-\s+(.+)$", name)
+    if m:
+        return m.group(1), m.group(2).strip()
+    m = re.match(r"^\s*([A-Z0-9]+)\s*-\s*(.+)$", name)
+    if m:
+        return m.group(1), m.group(2).strip()
+    return None, name.strip()
+
+
+def _find_mf_folio_without_isin(
+    cells: list,
+    scheme_meta: Dict[str, Dict[str, str]],
+) -> Optional[int]:
+    """Locate the folio cell index when the ISIN cell was omitted."""
+    known_folios = {meta["folio"] for meta in scheme_meta.values() if meta.get("folio")}
+    for i in range(1, min(3, len(cells))):
+        s = cells[i].text.strip()
+        if i == 2:
+            prev = cells[1].text.strip()
+            if _PARTIAL_ISIN_RE.match(prev) or _looks_numeric(prev):
+                return None
+        if MF_FOLIO_RE.fullmatch(s) or s in known_folios:
+            return i
+    return None
+
+
+def _resolve_missing_mf_isin(
+    name: Optional[str],
+    folio: Optional[str],
+    scheme_meta: Dict[str, Dict[str, str]],
+) -> Optional[str]:
+    """Resolve an ISIN from the ``CODE - Scheme name`` prefix when missing from the row."""
+    if not name:
+        return None
+    code, scheme_name = _split_scheme_code(name)
+    if not code or not scheme_name:
+        return None
+    meta = scheme_meta.get(code)
+    if meta:
+        meta_isin = meta.get("isin", "")
+        if ISIN_RE.fullmatch(meta_isin):
+            meta_name = meta.get("scheme_name", "")
+            if (
+                (folio and meta.get("folio") == folio)
+                or not meta_name
+                or _scheme_name_similarity(scheme_name, meta_name) >= 0.55
+            ):
+                return meta_isin
+    return resolve_isin_by_amc_code(code, scheme_name)
 
 
 # --- MF holdings row (the `MUTUAL FUND UNITS HELD AS ON` section) ---
@@ -795,7 +867,8 @@ def _parse_mf_holdings_row(
     # Find the ISIN cell — usually cell 1. Only when no cell holds a
     # printed ISIN, look for one wrapped at a line-end hyphen.
     heads = [c.text.strip() for c in block.cells[:3]]
-    isin_idx = None
+    isin_idx: Optional[int] = None
+    isin: Optional[str] = None
     for i, s in enumerate(heads):
         if ISIN_RE.match(s):
             isin_idx, isin = i, s
@@ -807,22 +880,28 @@ def _parse_mf_holdings_row(
             if isin:
                 isin_idx = i
                 break
-    if isin_idx is None:
-        return None
 
-    # Name is whatever precedes the ISIN, joined.
+    if isin_idx is not None:
+        name_end = isin_idx
+        folio_idx = isin_idx + 1
+    else:
+        found_folio = _find_mf_folio_without_isin(block.cells, scheme_meta)
+        if found_folio is None:
+            return None
+        folio_idx = found_folio
+        name_end = folio_idx
+
+    # Name is whatever precedes the ISIN (or folio when ISIN is omitted), joined.
     name = (
         " ".join(
-            c.text.replace("\n", " ").strip() for c in block.cells[:isin_idx] if c.text.strip()
+            c.text.replace("\n", " ").strip() for c in block.cells[:name_end] if c.text.strip()
         )
         or None
     )
 
     # Folio = cell right after ISIN (`<digits>/<digits>` or just digits).
-    folio = None
-    folio_end = isin_idx + 1
-    if isin_idx + 1 < len(block.cells):
-        folio = block.cells[isin_idx + 1].text.strip() or None
+    folio = block.cells[folio_idx].text.strip() or None
+    folio_end = folio_idx
 
     # A long folio wraps its tail into the NEXT cell:
     #   "910121125" | "82/0" | DIRECT | units | ...
@@ -831,11 +910,11 @@ def _parse_mf_holdings_row(
     # hyphen is just the wrap indicator); otherwise the folio is
     # truncated to its head and the tail is mistaken for the
     # distribution-mode column below.
-    if folio and isin_idx + 2 < len(block.cells):
-        tail = block.cells[isin_idx + 2].text.strip()
+    if folio and folio_idx + 1 < len(block.cells):
+        tail = block.cells[folio_idx + 1].text.strip()
         if FOLIO_TAIL_RE.fullmatch(tail):
             folio = folio + tail
-            folio_end = isin_idx + 2
+            folio_end = folio_idx + 1
 
     # Discriminate 13-cell (has ARN/DIRECT) vs 7-cell (no such column).
     # The distribution-mode discriminator is the cell right after the
@@ -846,6 +925,12 @@ def _parse_mf_holdings_row(
     numerics = [c.text.strip() for c in block.cells[data_start:] if _looks_numeric(c.text)]
     if len(numerics) < 3:
         return None
+
+    if isin is None:
+        isin = _resolve_missing_mf_isin(name, folio, scheme_meta)
+        if isin is None:
+            return None
+
     balance = _to_decimal(numerics[0])
     nav = _to_decimal(numerics[1])
     if len(numerics) >= 4:
@@ -861,9 +946,9 @@ def _parse_mf_holdings_row(
     # Pull UCC from scheme_meta keyed on scheme_code (prefix of name)
     ucc = None
     if name:
-        code_m = re.match(r"\s*([A-Z0-9]+)\s*-\s*", name)
-        if code_m:
-            meta = scheme_meta.get(code_m.group(1))
+        code, _ = _split_scheme_code(name)
+        if code:
+            meta = scheme_meta.get(code)
             if meta:
                 ucc = meta.get("ucc")
 
