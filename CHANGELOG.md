@@ -1,5 +1,70 @@
 # Changelog
 
+## 1.5.0
+
+### New
+
+- **Transaction types for bonus units and transmission (CAMS/KFintech
+  detailed).** `BONUS`, `TRANSMISSION_IN` and `TRANSMISSION_OUT` are chosen by
+  description keyword and unit sign. Rows of these kinds were previously typed
+  `PURCHASE` / `REDEMPTION`. (#153, #157)
+- **`TransactionData.nav_derived`.** `True` when a detailed row printed no NAV
+  or Price and `nav` was computed as `amount / units`; `False` everywhere else.
+  `nav` itself is unchanged. (#155, #156)
+- **CDSL balance check.** `NSDLCASData.parse_warnings` now flags a CDSL account
+  whose parsed holdings don't add up to the balance printed on the statement,
+  so a dropped holding no longer goes unnoticed. (#163, #167)
+
+### Changed
+
+- **Reversals in both directions.** A reversal that adds units back (e.g.
+  KFintech's `Payment - Units Extinguished-Reversed`, `Unclaimed
+  Redemption-Reversed`) is now `REVERSAL` instead of `PURCHASE`, and
+  `...-Reversed` / `Trxn reversed based on Inst. from your Bank` rows are
+  recognised as reversals. This replaces the 1.2.x choice of `PURCHASE` for
+  restored units. (#157)
+- **Capital gains** handles the new types:
+  - Bonus units become a nil-cost lot dated on the allotment, so a later sale
+    no longer fails with "FIFOUnits mismatch".
+  - A `REVERSAL` that restores units cancels the earlier sale it undoes,
+    instead of booking a sale plus a new lot.
+  - A bounced SIP instalment worded as a reversal (`...Trxn reversed...`) no
+    longer counts as a sale of the oldest units. Bounces with other wording
+    (e.g. `Account Closed OR Transferred`) are still `REDEMPTION`.
+  - Schemes with transmission are left out of realised gains and reported in
+    `CapitalGainsReport.errors`, because the transmitted units carry the
+    original holder's cost basis, which the statement doesn't show. (#157)
+
+### Fixed
+
+- **Summary amounts of ₹1 crore or more (CAMS/KFintech summary).** Wide values
+  such as `1,00,00,000.00` no longer lose their leading digit, and the digit no
+  longer ends up in the scheme name. (#159, #160)
+- **CDSL statements with Hindi / regional-language labels.** `BO ID` headers
+  that repeat the label in other languages are matched, so holdings are no
+  longer assigned to the wrong account or dropped. (#162, #165)
+- **CDSL mutual-fund holdings with a missing or wrapped ISIN.** An ISIN split
+  across lines at a soft hyphen is rejoined, and a row printed without an ISIN
+  is resolved from its scheme code and name instead of being dropped.
+  (#163, #164, #167)
+- **CDSL account summaries split across cells.** Account rows whose
+  identifiers or broker names are split by PDF extraction are reassembled;
+  broker names no longer collapse to a trailing word such as `LIMITED`. (#151)
+
+### Dependencies
+
+- `python-dateutil` 4.x is now allowed (`<5`).
+- Tested with pydantic 2.14, pypdfium2 5.15 and python-dateutil 4.0. The JSON
+  schemas in `schema/` follow pydantic 2.14, which no longer emits a regex
+  `pattern` for decimal fields; the decimals are still serialised as strings.
+
+### Note
+
+- Parsed output for CAMS/KFintech detailed statements changes in this release:
+  some rows move from `PURCHASE` / `REDEMPTION` to `REVERSAL`, `BONUS` or
+  `TRANSMISSION_*`, and capital gains change for the affected schemes.
+  Consumers that map every `TransactionType` value should add the new types.
+
 ## 1.4.1
 
 ### Hotfix
