@@ -65,6 +65,7 @@ Since v1.0 the parser is built on [pypdfium2](https://github.com/pypdfium2-team/
 
 ```python
 import casparser
+
 data = casparser.read_cas_pdf("/path/to/cas/file.pdf", "password")
 
 # Get data in json format
@@ -72,7 +73,6 @@ json_str = casparser.read_cas_pdf("/path/to/cas/file.pdf", "password", output="j
 
 # Get transactions data in csv string format
 csv_str = casparser.read_cas_pdf("/path/to/cas/file.pdf", "password", output="csv")
-
 ```
 
 ### Data structure

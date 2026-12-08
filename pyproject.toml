@@ -22,7 +22,7 @@ dependencies = [
     # (FPDFText_GetCharOrigin etc.), so cap a major ahead to catch
     # breaking ABI bumps before they hit users.
     "pypdfium2>=5.0,<7",
-    "python-dateutil>=2.8.2,<3",
+    "python-dateutil>=2.8.2,<5",
     "rich>=13.5.2,<16",
     "pydantic>=2.3.0,<3",
 ]
