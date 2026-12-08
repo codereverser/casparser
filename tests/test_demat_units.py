@@ -1260,6 +1260,11 @@ class TestLineEndHyphenISIN:
             ),
             # U+0002 at the end of a continued name line.
             (["FFCDG - FICTIVA MF\x02", "FICTIVA FLEXI CAP FUND"], ["INF000K01A\x02", "B8"]),
+            # U+FFFE marker from page-text extraction.
+            (
+                ["FFCDG - Fictiva Flexi Cap Fund - Direct", "Plan - Growth"],
+                ["INF000K01A\ufffe", "B8"],
+            ),
         ],
     )
     def test_wrapped_isin_is_rejoined(self, name, isin):
@@ -1302,6 +1307,263 @@ class TestLineEndHyphenISIN:
     def test_invalid_wrapped_isin_is_rejected(self, isin):
         block = _mf_row({22.0: ["FFCDG - Fictiva Flexi Cap Fund"], 112.0: isin})
         assert cdsl_p._parse_mf_holdings_row(block, {}) is None
+
+
+class TestMissingISINMFHoldings:
+    """Resolve CDSL MF holdings printed without an ISIN cell (issue #163)."""
+
+    @staticmethod
+    def _scheme_db(path):
+        import sqlite3
+        from contextlib import closing
+
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute(
+                "CREATE TABLE scheme(id INTEGER PRIMARY KEY, name TEXT, isin TEXT, "
+                "amfi_code TEXT, type TEXT, rta TEXT, rta_code TEXT, amc_code TEXT)"
+            )
+            conn.executemany(
+                "INSERT INTO scheme(name, isin, amfi_code, type, rta, rta_code, amc_code) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        "ADITYA BIRLA SUN LIFE CORPORATE BOND FUND - GROWTH-DIRECT PLAN",
+                        "INF209K01S38",
+                        "119533",
+                        "DEBT",
+                        "CAMS",
+                        "B32Z",
+                        "32Z",
+                    ),
+                    (
+                        "Franklin India Prima Fund - IDCW - Payout",
+                        "INF090I01726",
+                        "100473",
+                        "EQUITY",
+                        "FRANKLIN",
+                        "FTI001",
+                        "001",
+                    ),
+                    (
+                        "Franklin India Prima Fund - IDCW - Reinvestment",
+                        "INF090I01734",
+                        "100474",
+                        "EQUITY",
+                        "FRANKLIN",
+                        "FTI001",
+                        "001",
+                    ),
+                    (
+                        "HDFC FLEXICAP FUND - IDCW PAYOUT OPTION",
+                        "INF179K01582",
+                        "101762",
+                        "EQUITY",
+                        "CAMS",
+                        "H01",
+                        "01",
+                    ),
+                    (
+                        "KOTAK BANKING AND PSU FUND - GROWTH",
+                        "INF174K01FO3",
+                        "114456",
+                        "DEBT",
+                        "CAMS",
+                        "K01",
+                        "01",
+                    ),
+                ],
+            )
+
+    def test_resolves_unique_amc_code_from_db(self, tmp_path, monkeypatch):
+        db = tmp_path / "isin.db"
+        self._scheme_db(db)
+        monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
+
+        block = _mf_row(
+            {
+                22.0: ["32Z - Aditya Birla Sun Life Corporate Bond Fund -", "Direct Plan - Growth"],
+            }
+        )
+        mf = cdsl_p._parse_mf_holdings_row(block, {})
+        assert mf is not None
+        assert mf.isin == "INF209K01S38"
+        assert mf.folio == "1234567890"
+        assert mf.balance == Decimal("100.000")
+        assert mf.value == Decimal("2500.00")
+
+    def test_disambiguates_shared_amc_code_by_name(self, tmp_path, monkeypatch):
+        db = tmp_path / "isin.db"
+        self._scheme_db(db)
+        monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
+
+        payout = _mf_row({22.0: ["001 - Franklin India Prima Fund - IDCW - Payout"]})
+        reinv = _mf_row({22.0: ["001 - Franklin India Prima Fund - IDCW - Reinvestment"]})
+        kotak = _mf_row({22.0: ["01 - Kotak Banking and PSU Fund - Growth"]})
+
+        assert cdsl_p._parse_mf_holdings_row(payout, {}).isin == "INF090I01726"
+        assert cdsl_p._parse_mf_holdings_row(reinv, {}).isin == "INF090I01734"
+        assert cdsl_p._parse_mf_holdings_row(kotak, {}).isin == "INF174K01FO3"
+
+    def test_wrapped_name_and_wrapped_folio_without_isin(self, tmp_path, monkeypatch):
+        db = tmp_path / "isin.db"
+        self._scheme_db(db)
+        monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
+
+        block = _block(
+            _cell("32Z - Aditya Birla Sun Life", 22, 100),
+            _cell("Corporate Bond Fund - Direct Plan - Growth", 60, 140),
+            _cell("910121125", 167, 200),
+            _cell("82/0", 205, 225),
+            _cell("DIRECT", 240, 280),
+            _cell("100.000", 300, 330),
+            _cell("25.0000", 350, 380),
+            _cell("2000.00", 400, 430),
+            _cell("2500.00", 450, 480),
+        )
+        mf = cdsl_p._parse_mf_holdings_row(block, {})
+        assert mf is not None
+        assert mf.isin == "INF209K01S38"
+        assert mf.folio == "91012112582/0"
+        assert mf.value == Decimal("2500.00")
+
+    def test_uses_scheme_meta_and_ignores_invalid_meta_isin(self, tmp_path, monkeypatch):
+        db = tmp_path / "isin.db"
+        self._scheme_db(db)
+        monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
+
+        block = _mf_row({22.0: ["99X - Custom Scheme Name - Direct Growth"]})
+        meta = {
+            "99X": {
+                "scheme_code": "99X",
+                "scheme_name": "Custom Scheme Name - Direct Growth",
+                "folio": "1234567890",
+                "isin": "INF999A01BC1",
+                "ucc": "UCC123",
+            }
+        }
+        mf = cdsl_p._parse_mf_holdings_row(block, meta)
+        assert mf is not None
+        assert mf.isin == "INF999A01BC1"
+        assert mf.ucc == "UCC123"
+
+        # Invalid ISIN token in scheme_meta (e.g. "UCC" when ISIN: was blank) falls back to DB.
+        b_db = _mf_row(
+            {22.0: ["32Z - Aditya Birla Sun Life Corporate Bond Fund - Direct Plan - Growth"]}
+        )
+        bad_meta = {"32Z": {"scheme_code": "32Z", "isin": "UCC", "ucc": "U99"}}
+        mf_db = cdsl_p._parse_mf_holdings_row(b_db, bad_meta)
+        assert mf_db is not None
+        assert mf_db.isin == "INF209K01S38"
+        assert mf_db.ucc == "U99"
+
+    def test_invalid_wrapped_isin_still_rejected_with_known_code(self, tmp_path, monkeypatch):
+        db = tmp_path / "isin.db"
+        self._scheme_db(db)
+        monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
+
+        block = _mf_row(
+            {
+                22.0: ["32Z - Aditya Birla Sun Life Corporate Bond Fund"],
+                112.0: ["INF209K01S\x02", "37"],
+            }
+        )
+        assert cdsl_p._parse_mf_holdings_row(block, {}) is None
+
+    def test_unknown_code_or_legacy_db_returns_none(self, tmp_path, monkeypatch):
+        import sqlite3
+        from contextlib import closing
+
+        db = tmp_path / "legacy.db"
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("CREATE TABLE other(id INTEGER PRIMARY KEY)")
+        monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
+
+        block = _mf_row({22.0: ["32Z - Aditya Birla Sun Life Corporate Bond Fund"]})
+        assert cdsl_p._parse_mf_holdings_row(block, {}) is None
+
+        # Name mismatch against DB also rejected.
+        scheme_db = tmp_path / "isin.db"
+        self._scheme_db(scheme_db)
+        monkeypatch.setenv("CASPARSER_ISIN_DB", str(scheme_db))
+        mismatch = _mf_row({22.0: ["32Z - Completely Different Equity Fund"]})
+        assert cdsl_p._parse_mf_holdings_row(mismatch, {}) is None
+
+
+class TestCDSLBalanceWarnings:
+    """Warn in parse_warnings when CDSL holdings don't sum to stated account balance."""
+
+    @staticmethod
+    def _run_parse_cdsl(monkeypatch, blocks):
+        from casparser.types import InvestorInfo
+
+        monkeypatch.setattr(cdsl_p.pageobj, "extract_atoms", lambda *a, **kw: [])
+        monkeypatch.setattr(cdsl_p.pageobj, "blocks_from_atoms", lambda _atoms: blocks)
+        monkeypatch.setattr(
+            cdsl_p,
+            "extract_nsdl_cdsl_investor",
+            lambda *a, **kw: InvestorInfo(name="Test", email="", address="", mobile=""),
+        )
+        return cdsl_p.parse_cdsl("dummy.pdf", "")
+
+    def test_warns_when_holdings_miss_account_balance(self, monkeypatch, tmp_path):
+        db = tmp_path / "empty.db"
+        import sqlite3
+        from contextlib import closing
+
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute(
+                "CREATE TABLE scheme(id INTEGER PRIMARY KEY, name TEXT, isin TEXT, amc_code TEXT)"
+            )
+        monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
+
+        blocks = [
+            Block(
+                page=2,
+                cells=[
+                    _cell("Mutual Fund Folios", 20, 120),
+                    _cell("2 Folios", 140, 180),
+                    _cell("2", 200, 220),
+                    _cell("5,000.00", 300, 360),
+                ],
+            ),
+            Block(page=3, cells=[_cell("MUTUAL FUND UNITS HELD AS ON 30-06-2022", 20, 300)]),
+            Block(
+                page=3,
+                cells=_mf_row(
+                    {22.0: ["FFCDG - Fictiva Flexi Cap Fund"], 112.0: ["INF000K01AB8"]}
+                ).cells,
+            ),
+            # Unresolvable missing-ISIN row gets dropped; balance 5,000 != 2,500.
+            Block(page=3, cells=_mf_row({22.0: ["NOPE - Unlisted Fund"]}).cells),
+        ]
+        data = self._run_parse_cdsl(monkeypatch, blocks)
+        assert len(data.accounts) == 1
+        assert len(data.accounts[0].mutual_funds) == 1
+        assert len(data.parse_warnings) == 1
+        assert "2500.00" in data.parse_warnings[0]
+        assert "5000.00" in data.parse_warnings[0]
+
+    def test_no_warning_when_balance_matches(self, monkeypatch):
+        blocks = [
+            Block(
+                page=2,
+                cells=[
+                    _cell("Mutual Fund Folios", 20, 120),
+                    _cell("1 Folio", 140, 180),
+                    _cell("1", 200, 220),
+                    _cell("2,500.00", 300, 360),
+                ],
+            ),
+            Block(page=3, cells=[_cell("MUTUAL FUND UNITS HELD AS ON 30-06-2022", 20, 300)]),
+            Block(
+                page=3,
+                cells=_mf_row(
+                    {22.0: ["FFCDG - Fictiva Flexi Cap Fund"], 112.0: ["INF000K01AB8"]}
+                ).cells,
+            ),
+        ]
+        data = self._run_parse_cdsl(monkeypatch, blocks)
+        assert data.parse_warnings == []
 
 
 class TestBatchEquitySymbols:
