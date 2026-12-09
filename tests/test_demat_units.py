@@ -20,6 +20,7 @@ from casparser.parsers.pageobj import (
     _join_column_atoms,
     blocks_from_atoms,
 )
+from casparser.types import InvestorInfo
 
 
 def _cell(
@@ -1433,13 +1434,15 @@ class TestMissingISINMFHoldings:
 
         block = _mf_row({22.0: ["99X - Custom Scheme Name - Direct Growth"]})
         meta = {
-            "99X": {
-                "scheme_code": "99X",
-                "scheme_name": "Custom Scheme Name - Direct Growth",
-                "folio": "1234567890",
-                "isin": "INF999A01BC1",
-                "ucc": "UCC123",
-            }
+            "99X": [
+                {
+                    "scheme_code": "99X",
+                    "scheme_name": "Custom Scheme Name - Direct Growth",
+                    "folio": "1234567890",
+                    "isin": "INF999A01BC1",
+                    "ucc": "UCC123",
+                }
+            ]
         }
         mf = cdsl_p._parse_mf_holdings_row(block, meta)
         assert mf is not None
@@ -1450,7 +1453,7 @@ class TestMissingISINMFHoldings:
         b_db = _mf_row(
             {22.0: ["32Z - Aditya Birla Sun Life Corporate Bond Fund - Direct Plan - Growth"]}
         )
-        bad_meta = {"32Z": {"scheme_code": "32Z", "isin": "UCC", "ucc": "U99"}}
+        bad_meta = {"32Z": [{"scheme_code": "32Z", "isin": "UCC", "ucc": "U99"}]}
         mf_db = cdsl_p._parse_mf_holdings_row(b_db, bad_meta)
         assert mf_db is not None
         assert mf_db.isin == "INF209K01S38"
@@ -1898,3 +1901,79 @@ class TestNPS:
         # no page furniture leaked into the scheme name
         for junk in ("VINEET", "Central", "Page", "CONSOLIDATED", "Scheme Name"):
             assert junk not in s.scheme
+
+
+class TestSharedSchemeCode:
+    """#169: CDSL scheme codes are not unique per holding. The Growth and IDCW
+    options of one fund (or two folios of it) can share a code, so neither the
+    inferred ISIN nor the UCC may come from "the" entry for that code."""
+
+    GROWTH = "Fictiva Flexi Cap Fund - Direct Plan - Growth"
+    IDCW = "Fictiva Flexi Cap Fund - Direct Plan - IDCW"
+
+    @staticmethod
+    def _block(page, *cells):
+        return Block(page, [Cell(x, x + 40, 500, 490, text, []) for x, text in cells])
+
+    def _details(self, name, folio, isin, ucc):
+        return [
+            self._block(3, (20, f"Scheme Name : {name}"), (380, "Scheme Code : FF1")),
+            self._block(3, (20, f"Folio No : {folio}")),
+            self._block(3, (20, f"ISIN : {isin}"), (380, f"UCC : {ucc}")),
+        ]
+
+    def _parse(self, monkeypatch, details, rows):
+        numbers = [
+            (219, "DIRECT"),
+            (269, "100.000"),
+            (299, "25.0000"),
+            (348, "2,000.00"),
+            (398, "2,500.00"),
+        ]
+        blocks = [
+            self._block(
+                2, (20, "Mutual Fund Folios"), (140, "2 Folios"), (200, "2"), (300, "5,000.00")
+            ),
+            *details,
+            self._block(3, (20, "MUTUAL FUND UNITS HELD AS ON 31-03-2026")),
+            *[self._block(3, *cells, *numbers) for cells in rows],
+        ]
+        monkeypatch.setattr(cdsl_p.pageobj, "extract_atoms", lambda *a, **k: [])
+        monkeypatch.setattr(cdsl_p.pageobj, "blocks_from_atoms", lambda atoms: blocks)
+        monkeypatch.setattr(
+            cdsl_p,
+            "extract_nsdl_cdsl_investor",
+            lambda *a, **k: InvestorInfo(name="Test", email="", address="", mobile=""),
+        )
+        return cdsl_p.parse_cdsl("unused.pdf", "")
+
+    @pytest.mark.parametrize("growth_first", [True, False])
+    def test_options_sharing_a_code_keep_their_own_isin_and_ucc(self, monkeypatch, growth_first):
+        growth = self._details(self.GROWTH, "1234567890", "INFZ90K01FG9", "UCC001")
+        idcw = self._details(self.IDCW, "1234567890", "INFZ90K01FI5", "UCC002")
+        details = [*growth, *idcw] if growth_first else [*idcw, *growth]
+        rows = [
+            [(20, f"FF1 - {self.GROWTH}"), (167, "1234567890")],  # no ISIN cell
+            [(20, f"FF1 - {self.IDCW}"), (112, "INFZ90K01FI5"), (167, "1234567890")],
+        ]
+        data = self._parse(monkeypatch, details, rows)
+        got = {mf.name: (mf.isin, mf.ucc) for mf in data.accounts[0].mutual_funds}
+        assert got == {
+            f"FF1 - {self.GROWTH}": ("INFZ90K01FG9", "UCC001"),
+            f"FF1 - {self.IDCW}": ("INFZ90K01FI5", "UCC002"),
+        }
+        # The inferred ISIN is reported, not silent.
+        assert any("inferred INFZ90K01FG9" in w for w in data.parse_warnings)
+
+    def test_ambiguous_shared_code_does_not_guess_from_the_statement(self, monkeypatch):
+        # Two entries share the code and neither name matches the row exactly:
+        # no statement entry is trusted, and with no ISIN database match the
+        # row is not invented.
+        monkeypatch.setattr(cdsl_p, "resolve_isin_by_amc_code", lambda code, name: None)
+        details = [
+            *self._details(self.GROWTH, "1234567890", "INFZ90K01FG9", "UCC001"),
+            *self._details(self.IDCW, "1234567890", "INFZ90K01FI5", "UCC002"),
+        ]
+        rows = [[(20, "FF1 - Fictiva Flexi Cap Fund - Direct Plan"), (167, "1234567890")]]
+        data = self._parse(monkeypatch, details, rows)
+        assert data.accounts[0].mutual_funds == []
