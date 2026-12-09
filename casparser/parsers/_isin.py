@@ -109,17 +109,27 @@ def _scheme_name_similarity(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, ta, tb).ratio()
 
 
+# A scheme code shared by more ISINs than this is too generic to resolve by
+# name (3.4% of codes in the ISIN database; most map to 1 or 2 ISINs).
+MAX_CODE_ISINS = 5
+
+
 def resolve_isin_by_amc_code(
     amc_code: str,
     scheme_name: str,
-    min_score: float = 0.55,
+    min_score: float = 0.8,
+    min_margin: float = 0.1,
 ) -> Optional[str]:
     """Resolve an MF ISIN from ``amc_code`` and printed ``scheme_name``.
 
     Fallback for CDSL MF holdings rows printed with an empty ISIN cell,
     where the row still carries ``<CODE> - <Scheme Name>``. Queries
-    ``scheme WHERE amc_code = :code`` and picks the unique ISIN whose
-    name best matches ``scheme_name`` above ``min_score``.
+    ``scheme WHERE amc_code = :code`` and returns the ISIN whose name best
+    matches ``scheme_name``, only when the answer is clear: the code covers
+    at most ``MAX_CODE_ISINS`` ISINs, the best name scores at least
+    ``min_score``, and it beats every other ISIN by ``min_margin``. A name
+    that doesn't say which option it is ("... Fund - IDCW" against Payout and
+    Reinvestment) returns ``None`` rather than a guess.
     """
     code = amc_code.strip()
     if not code or not scheme_name.strip():
@@ -132,21 +142,18 @@ def resolve_isin_by_amc_code(
             )
         except (sqlite3.Error, ValueError, KeyError, TypeError):
             return None
-    if not rows:
-        return None
-    best_score = 0.0
-    best_isins: set[str] = set()
-    for row in rows:
+    scores: Dict[str, float] = {}
+    for row in rows or []:
         isin = row.get("isin")
         name = row.get("name")
         if not isin or not name:
             continue
-        score = _scheme_name_similarity(scheme_name, name)
-        if score > best_score:
-            best_score = score
-            best_isins = {isin}
-        elif score == best_score:
-            best_isins.add(isin)
-    if best_score < min_score or len(best_isins) != 1:
+        scores[isin] = max(scores.get(isin, 0.0), _scheme_name_similarity(scheme_name, name))
+    if not scores or len(scores) > MAX_CODE_ISINS:
         return None
-    return next(iter(best_isins))
+    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+    best_isin, best = ranked[0]
+    runner_up = ranked[1][1] if len(ranked) > 1 else 0.0
+    if best < min_score or best - runner_up < min_margin:
+        return None
+    return best_isin

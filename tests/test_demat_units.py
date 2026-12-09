@@ -1977,3 +1977,51 @@ class TestSharedSchemeCode:
         rows = [[(20, "FF1 - Fictiva Flexi Cap Fund - Direct Plan"), (167, "1234567890")]]
         data = self._parse(monkeypatch, details, rows)
         assert data.accounts[0].mutual_funds == []
+
+
+class TestAmcCodeLookupLimits:
+    """The ISIN database fallback returns an ISIN only when the match is clear."""
+
+    @staticmethod
+    def _db(path, rows):
+        import sqlite3
+        from contextlib import closing
+
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute(
+                "CREATE TABLE scheme(id INTEGER PRIMARY KEY, name TEXT, isin TEXT, "
+                "amfi_code TEXT, type TEXT, rta TEXT, rta_code TEXT, amc_code TEXT)"
+            )
+            conn.executemany(
+                "INSERT INTO scheme(name, isin, amc_code) VALUES (?, ?, ?)",
+                rows,
+            )
+
+    def test_name_without_the_option_is_not_guessed(self, tmp_path, monkeypatch):
+        db = tmp_path / "isin.db"
+        self._db(
+            db,
+            [
+                ("Fictiva Prima Fund - IDCW - Payout", "INFZ90K01PA1", "001"),
+                ("Fictiva Prima Fund - IDCW - Reinvestment", "INFZ90K01RE2", "001"),
+            ],
+        )
+        monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
+        assert cdsl_p.resolve_isin_by_amc_code("001", "Fictiva Prima Fund - IDCW") is None
+        assert (
+            cdsl_p.resolve_isin_by_amc_code("001", "Fictiva Prima Fund - IDCW - Payout")
+            == "INFZ90K01PA1"
+        )
+
+    def test_code_shared_by_many_isins_is_not_resolved(self, tmp_path, monkeypatch):
+        db = tmp_path / "isin.db"
+        rows = [(f"Fictiva Fund {i} - Growth", f"INFZ90K01X{i:02d}", "F") for i in range(6)]
+        self._db(db, rows)
+        monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
+        assert cdsl_p.resolve_isin_by_amc_code("F", "Fictiva Fund 3 - Growth") is None
+
+    def test_weak_name_match_is_not_resolved(self, tmp_path, monkeypatch):
+        db = tmp_path / "isin.db"
+        self._db(db, [("Fictiva Liquid Fund - Growth", "INFZ90K01LQ6", "LQ")])
+        monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
+        assert cdsl_p.resolve_isin_by_amc_code("LQ", "Other House Equity Fund") is None
