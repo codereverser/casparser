@@ -139,3 +139,21 @@ def test_letters_touching_a_number_stay_out_of_it(parse_row):
     scheme = parse_row(row(cost, "1,16,45,808.40", scheme=name))
     assert scheme.scheme == "Fictiva Liquid Fund - Direct Plan - Growth"
     assert scheme.valuation.cost == Decimal("11000000.00")
+
+
+@pytest.mark.parametrize("gap", [0.5, 2.0])
+def test_name_digits_printed_tight_against_cost_stay_in_name(parse_row, gap):
+    # #170: a scheme name ending in digits printed closer than a word gap to a
+    # 10-lakh cost. The cost's leading group ("10") is already full, so "12"
+    # can't be part of it and stays in the name.
+    cost = "10,00,000.00"
+    name = right(number(COST_R, cost)[0] - gap, "FFMP12-Fictiva Fixed Maturity Plan - Option 12")
+    scheme = parse_row(row(cost, "10,00,000.00", scheme=name))
+    assert scheme.scheme == "Fictiva Fixed Maturity Plan - Option 12"
+    assert scheme.valuation.cost == Decimal("1000000.00")
+
+
+def test_wide_western_grouped_amount_reads_whole(parse_row):
+    scheme = parse_row(row("123,456,789.01", "123,456,789.01"))
+    assert scheme.valuation.cost == Decimal("123456789.01")
+    assert scheme.valuation.value == Decimal("123456789.01")
