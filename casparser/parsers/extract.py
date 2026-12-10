@@ -101,6 +101,7 @@ class Char:
     x1: float
     y1: float  # visual glyph top
     font: str = ""
+    ox: Optional[float] = None  # pen position (FPDFText_GetCharOrigin)
 
     @property
     def h(self) -> float:
@@ -298,6 +299,7 @@ def _walk_page_atoms(page) -> List[_Atom]:
                 x1=x1,
                 y1=y1_bbox,
                 font=atom.font,
+                ox=ox.value,
             )
         )
 

@@ -269,15 +269,43 @@ def _leading_digits(text: str) -> int:
     return len(head)
 
 
+# A number's glyphs advance by the same step: within one number, the step after
+# a digit (or after a "," or ".") varies by under 5% across the corpus. A
+# glyph whose step to the number is wider than this belongs to another cell.
+PITCH_TOLERANCE = 1.1
+
+
+def _pen_x(c: Char) -> float:
+    """Where the glyph's pen position is. Ink boxes vary with the glyph's shape
+    ("1" is narrow); the pen advances by a fixed width per glyph."""
+    return c.ox if c.ox is not None else c.x0
+
+
+def _pitch_class(c: Char) -> str:
+    return "digit" if c.text.isdigit() else "separator"
+
+
+def _fits_pitch(glyph: Char, number: List[Char]) -> bool:
+    """Whether ``glyph``, printed just left of ``number``, steps to it the way
+    the number's own glyphs of the same kind step to their neighbours. With
+    nothing to compare against, it fits."""
+    kind = _pitch_class(glyph)
+    steps = [_pen_x(b) - _pen_x(a) for a, b in zip(number, number[1:]) if _pitch_class(a) == kind]
+    if not steps:
+        return True
+    return _pen_x(number[0]) - _pen_x(glyph) <= max(steps) * PITCH_TOLERANCE
+
+
 def _number_start(run: List[Char], zone_lo: float) -> int:
     """Index of the first glyph of ``run`` that belongs to the number in a
     right-aligned column whose zone starts at ``zone_lo``.
 
     Glyphs inside the zone always belong to it. A number wider than the zone
-    (₹1 crore is "1,00,00,000.00") continues to its left, but only as far as
-    a well-formed amount allows: once its leading group is full, digits
-    further left are the end of the previous cell (a scheme name ending in
-    "Option 12", #170), however tightly they are printed."""
+    (₹1 crore is "1,00,00,000.00") continues to its left while each glyph
+    keeps the number's pitch and the amount stays well-formed. Digits that
+    end the previous cell (a scheme name ending in "Option 12", #170) break
+    the pitch, and once the leading group is full nothing further left can
+    belong to the number, however tightly it is printed."""
     start = next(
         (i for i, c in enumerate(run) if (c.x0 + c.x1) / 2 >= zone_lo),
         len(run),
@@ -286,6 +314,8 @@ def _number_start(run: List[Char], zone_lo: float) -> int:
     while start > 0:
         candidate = "".join(c.text for c in run[start - 1 :])
         if limit is not None and _leading_digits(candidate) > limit:
+            break
+        if not _fits_pitch(run[start - 1], run[start:]):
             break
         start -= 1
     return start

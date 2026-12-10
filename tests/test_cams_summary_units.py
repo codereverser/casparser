@@ -157,3 +157,41 @@ def test_wide_western_grouped_amount_reads_whole(parse_row):
     scheme = parse_row(row("123,456,789.01", "123,456,789.01"))
     assert scheme.valuation.cost == Decimal("123456789.01")
     assert scheme.valuation.value == Decimal("123456789.01")
+
+
+@pytest.mark.parametrize(
+    "suffix, cost",
+    [
+        ("Option 12", "1,00,00,000.00"),
+        ("Option 1", "1,00,00,000.00"),
+        ("Option 4", "1,00,00,000.00"),
+        ("Option 1", "1,234,567.00"),
+    ],
+)
+@pytest.mark.parametrize("pen_positions", [False, True])
+def test_name_digits_break_the_pitch_of_a_cost_with_room(parse_row, suffix, cost, pen_positions):
+    # #170: the cost's leading group has room for another digit, so grouping
+    # alone can't tell. The name's last digit is 2pt (more than a glyph's
+    # spacing) from the cost, which breaks the cost's pitch.
+    name = right(number(COST_R, cost)[0] - 2.0, f"FFMP12-Fictiva Fixed Maturity Plan - {suffix}")
+    line = row(cost, "1,16,45,808.40", scheme=name)
+    if pen_positions:  # as read from a real PDF
+        for c in line.chars:
+            c.ox = c.x0
+    scheme = parse_row(line)
+    assert scheme.scheme == f"Fictiva Fixed Maturity Plan - {suffix}"
+    assert scheme.valuation.cost == Decimal(cost.replace(",", ""))
+
+
+def test_wide_amount_follows_pen_positions_not_ink_boxes(parse_row):
+    # Real fonts draw "1" narrower than its advance, offset right, so ink boxes
+    # step unevenly through "21,00,00,000.00". The pen advances evenly, and
+    # that is what decides whether a digit left of the zone is part of it.
+    line = row("21,00,00,000.00", "21,00,00,000.00")
+    for c in line.chars:
+        c.ox = c.x0
+        if c.text == "1":
+            c.x0 += 0.8
+    scheme = parse_row(line)
+    assert scheme.valuation.cost == Decimal("210000000.00")
+    assert scheme.valuation.value == Decimal("210000000.00")
