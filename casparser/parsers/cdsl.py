@@ -833,6 +833,65 @@ def _folio_agrees(meta: Dict[str, str], folio: Optional[str]) -> bool:
     return not (folio and meta.get("folio")) or meta["folio"] == folio
 
 
+# Words that tell a fund's plans and options apart. Two names that each use a
+# word from one group, but not the same words, are different holdings.
+_VARIANT_WORD_GROUPS = (
+    {"direct": "direct", "regular": "regular"},
+    {"growth": "growth", "idcw": "idcw", "dividend": "idcw", "div": "idcw", "bonus": "bonus"},
+    {"payout": "payout", "reinvest": "reinvest", "reinvestment": "reinvest"},
+    {
+        "daily": "daily",
+        "weekly": "weekly",
+        "fortnightly": "fortnightly",
+        "monthly": "monthly",
+        "quarterly": "quarterly",
+        "annual": "annual",
+    },
+)
+
+
+_IDCW_LONG_RE = re.compile(r"income\s+distribution\s+cum\s+capital\s+withdrawal")
+
+
+def _variant_tokens(name: str) -> List[str]:
+    return re.findall(r"[a-z]+", _IDCW_LONG_RE.sub("idcw", name.lower()))
+
+
+def _variants_conflict(name: str, other: str) -> bool:
+    """True if ``name`` and ``other`` name different plans or options, such as
+    Growth and IDCW (#169).
+
+    Only the words after the names' shared start are compared, so a variant
+    word in the fund's own name ("Growth Fund", "Regular Savings") is not
+    taken for its option. A name that is silent on a group (often truncated)
+    conflicts with nothing in it."""
+    a, b = _variant_tokens(name), _variant_tokens(other)
+    shared = 0
+    while shared < min(len(a), len(b)) and a[shared] == b[shared]:
+        shared += 1
+    a, b = set(a[shared:]), set(b[shared:])
+    for group in _VARIANT_WORD_GROUPS:
+        ours = {group[w] for w in a if w in group}
+        theirs = {group[w] for w in b if w in group}
+        if ours and theirs and ours != theirs:
+            return True
+    return False
+
+
+def _lone_entry_matches(meta: Dict[str, str], scheme_name: str, folio: Optional[str]) -> bool:
+    """A code's only descriptive entry describes a holdings row if its folio
+    agrees and its name is similar without naming a different plan or option.
+    The entry may describe another option of the fund whose own entry is
+    missing, so similarity alone is not enough."""
+    if not _folio_agrees(meta, folio):
+        return False
+    meta_name = meta.get("scheme_name", "")
+    return not meta_name or (
+        _scheme_name_similarity(scheme_name, meta_name) >= 0.55
+        and not _variants_conflict(scheme_name, meta_name)
+    )
+
+
 def _meta_for_missing_isin(
     entries: List[Dict[str, str]],
     scheme_name: str,
@@ -841,20 +900,17 @@ def _meta_for_missing_isin(
     """The descriptive entry that unambiguously describes a holdings row printed
     without an ISIN, or ``None``.
 
-    With one entry for the code, its folio must agree and its name must be
-    similar. With several (options or folios sharing a code, #169), exactly one
-    must agree on folio *and* have the same normalised scheme name."""
+    With one entry for the code, it must match the row (see
+    `_lone_entry_matches`). With several (options or folios sharing a code,
+    #169), exactly one must agree on folio *and* have the same normalised
+    scheme name."""
     usable = [
         m for m in entries if ISIN_RE.fullmatch(m.get("isin", "")) and _folio_agrees(m, folio)
     ]
     if len(entries) == 1:
-        if not usable:
-            return None
-        meta = usable[0]
-        meta_name = meta.get("scheme_name", "")
-        if meta_name and _scheme_name_similarity(scheme_name, meta_name) < 0.55:
-            return None
-        return meta
+        if usable and _lone_entry_matches(usable[0], scheme_name, folio):
+            return usable[0]
+        return None
     wanted = _normalise_scheme_name(scheme_name)
     same_name = [m for m in usable if _normalise_scheme_name(m.get("scheme_name", "")) == wanted]
     return same_name[0] if len(same_name) == 1 else None
@@ -886,18 +942,14 @@ def _ucc_for_row(
     """UCC from the descriptive entry matching the row's ISIN (and folio).
 
     A shared scheme code must not hand one option's UCC to another (#169). A
-    lone entry whose ISIN didn't parse is used only if its folio and name agree
-    with the row."""
+    lone entry whose ISIN didn't parse is used only if it matches the row (see
+    `_lone_entry_matches`)."""
     same = [m for m in entries if m.get("isin") == isin and _folio_agrees(m, folio)]
     if len(same) == 1:
         return same[0].get("ucc")
     if len(entries) == 1 and not ISIN_RE.fullmatch(entries[0].get("isin", "")):
-        meta = entries[0]
-        meta_name = meta.get("scheme_name", "")
-        if _folio_agrees(meta, folio) and (
-            not meta_name or _scheme_name_similarity(scheme_name, meta_name) >= 0.55
-        ):
-            return meta.get("ucc")
+        if _lone_entry_matches(entries[0], scheme_name, folio):
+            return entries[0].get("ucc")
     return None
 
 

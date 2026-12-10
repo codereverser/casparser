@@ -1978,6 +1978,52 @@ class TestSharedSchemeCode:
         data = self._parse(monkeypatch, details, rows)
         assert data.accounts[0].mutual_funds == []
 
+    def test_lone_entry_for_another_option_is_not_used(self, monkeypatch):
+        # Only the IDCW option has a descriptive entry. Its name is similar to
+        # the Growth row's, but it names a different option: the Growth row
+        # gets neither its ISIN nor its UCC.
+        monkeypatch.setattr(cdsl_p, "resolve_isin_by_amc_code", lambda code, name: None)
+        details = self._details(self.IDCW, "1234567890", "INFZ90K01FI5", "UCC002")
+        rows = [
+            [(20, f"FF1 - {self.GROWTH}"), (167, "1234567890")],
+            [(20, f"FF1 - {self.GROWTH}"), (112, "INFZ90K01FG9"), (167, "1234567890")],
+        ]
+        data = self._parse(monkeypatch, details, rows)
+        got = [(mf.isin, mf.ucc) for mf in data.accounts[0].mutual_funds]
+        assert got == [("INFZ90K01FG9", None)]
+        assert not any("inferred" in w for w in data.parse_warnings)
+
+    def test_lone_entry_still_describes_a_truncated_row_name(self, monkeypatch):
+        # A row name cut short before its option still takes the ISIN and UCC
+        # of the code's only entry: nothing in it names a different option.
+        monkeypatch.setattr(cdsl_p, "resolve_isin_by_amc_code", lambda code, name: None)
+        details = self._details(self.GROWTH, "1234567890", "INFZ90K01FG9", "UCC001")
+        rows = [[(20, "FF1 - Fictiva Flexi Cap Fund - Direct"), (167, "1234567890")]]
+        data = self._parse(monkeypatch, details, rows)
+        got = [(mf.isin, mf.ucc) for mf in data.accounts[0].mutual_funds]
+        assert got == [("INFZ90K01FG9", "UCC001")]
+
+
+@pytest.mark.parametrize(
+    "name, other, conflict",
+    [
+        ("Fund - Direct Plan - Growth", "Fund - Direct Plan - IDCW", True),
+        ("Fund - Direct Plan - Growth", "Fund - Regular Plan - Growth", True),
+        ("Fund - IDCW Payout", "Fund - Dividend Reinvestment", True),
+        ("Fund - Daily IDCW", "Fund - Weekly IDCW", True),
+        ("Fund - IDCW", "Fund - Dividend", False),
+        ("Fund - Direct", "Fund - Direct Plan - Growth", False),
+        ("Fund - Direct Plan - Growth", "Fund Direct Growth Option", False),
+        # A variant word in the fund's own name is not its option.
+        ("Fictiva Growth Fund - Direct", "Fictiva Growth Fund - Direct Plan - IDCW", False),
+        ("Fictiva Regular Savings Fund - Dir", "Fictiva Regular Savings Fund - Direct", False),
+        ("Fictiva Growth Fund - Direct Plan - Growth", "Fictiva Growth Fund - IDCW", True),
+        ("Fund - Growth", "Fund - Income Distribution cum Capital Withdrawal", True),
+    ],
+)
+def test_variants_conflict(name, other, conflict):
+    assert cdsl_p._variants_conflict(name, other) is conflict
+
 
 class TestAmcCodeLookupLimits:
     """The ISIN database fallback returns an ISIN only when the match is clear."""
