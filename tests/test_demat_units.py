@@ -11,6 +11,7 @@ import pytest
 
 import casparser.parsers.cdsl as cdsl_p
 import casparser.parsers.nsdl as nsdl_p
+import casparser.parsers.pageobj as pageobj_p
 from casparser.parsers.pageobj import (
     SOFT_HYPHEN,
     Atom,
@@ -412,6 +413,7 @@ class TestNSDLHelpers:
         assert nsdl_p._section_marker_kind(_block(_cell("Equity Shares"))) == "equities"
         assert nsdl_p._section_marker_kind(_block(_cell("Mutual Funds (M)"))) == "mfunds"
         assert nsdl_p._section_marker_kind(_block(_cell("Corporate Bonds (C)"))) == "bonds"
+        assert nsdl_p._section_marker_kind(_block(_cell("Sovereign Gold Bonds (SGB)"))) == "bonds"
         # Unsupported markers are still recognised so we don't misroute
         # the next data row into the previous section.
         assert nsdl_p._section_marker_kind(_block(_cell("Preference Shares (P)"))) == "unsupported"
@@ -1052,6 +1054,32 @@ class TestNSDLHelpers:
         assert bd.face_value is None
         assert bd.maturity_date is None
 
+    def test_sgb_section_routes_detailed_rows_to_bonds(self):
+        """An SGB table reuses the detailed header; its row must parse as a bond."""
+        sec = nsdl_p._section_marker_kind(_block(_cell("Sovereign Gold Bonds (SGB)")))
+        header = _block(
+            _cell("ISIN"),
+            _cell("Security"),
+            _cell("Current Bal."),
+            _cell("Market Price / Face Value"),
+            _cell("Value in"),
+        )
+        assert nsdl_p._detect_mode_from_header(header, sec) == "bonds_detailed"
+        block = _block(
+            _cell("IN0099990001"),
+            _cell("GOVT OF INDIA 2.50% SGB TEST SERIES"),
+            _cell("10.000"),
+            *[_cell("0.000") for _ in range(8)],
+            _cell("5,000.00"),
+            _cell("50,000.00"),
+        )
+        bd = nsdl_p._parse_bond_detailed_row(block)
+        assert bd is not None
+        assert bd.isin == "IN0099990001"
+        assert bd.num_bonds == Decimal("10.000")
+        assert bd.market_price == Decimal("5000.00")
+        assert bd.value == Decimal("50000.00")
+
     def test_parse_bond_detailed_row_rejects_non_isin(self):
         block = _block(_cell("Subtotal"), _cell("..."))
         assert nsdl_p._parse_bond_detailed_row(block) is None
@@ -1155,6 +1183,44 @@ class TestBatchISINMetadata:
 def _atom(text: str, x_left=100.0, x_right=200.0, y_top=500.0, y_bot=490.0) -> Atom:
     """Synthetic Atom for column-join tests."""
     return Atom(x_left, x_right, y_top, y_bot, text, "Helvetica", stream_seq=0)
+
+
+class TestDedupeOverlapping:
+    """Text drawn twice (accessibility layer or shadow overlay) is kept once."""
+
+    def test_drops_same_line_copy(self):
+        atoms = [_atom("NSDL Demat Account"), _atom("NSDL Demat Account", x_left=100.4)]
+        assert pageobj_p._dedupe_overlapping(atoms) == atoms[:1]
+
+    def test_drops_shifted_shadow_copy(self):
+        atoms = [
+            _atom("NSDL Demat Account"),
+            _atom("NSDL Demat Account", x_left=101.0, x_right=201.0, y_top=499.07, y_bot=489.07),
+        ]
+        assert pageobj_p._dedupe_overlapping(atoms) == atoms[:1]
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            _atom("CDSL Demat Account", y_top=499.07),
+            _atom("NSDL Demat Account", x_left=300.0, x_right=400.0),
+            _atom("NSDL Demat Account", y_top=493.0, y_bot=483.0),
+        ],
+        ids=["different-text", "other-column", "next-row"],
+    )
+    def test_keeps_distinct_atoms(self, other):
+        atoms = [_atom("NSDL Demat Account"), other]
+        assert pageobj_p._dedupe_overlapping(atoms) == atoms
+
+    def test_shadowed_summary_row_still_matches_demat_type(self):
+        text = "NSDL Demat Account"
+        atoms = [
+            _atom(text, x_left=30.0, x_right=130.0),
+            _atom(text, x_left=31.0, x_right=131.0, y_top=499.07, y_bot=489.07),
+        ]
+        (block,) = blocks_from_atoms([pageobj_p._dedupe_overlapping(atoms)])
+        assert [c.text for c in block.cells] == [text]
+        assert nsdl_p.DEMAT_TYPE_RE.match(block.cells[0].text)
 
 
 class TestSoftHyphen:

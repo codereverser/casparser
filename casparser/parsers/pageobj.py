@@ -207,34 +207,22 @@ def _dedupe_overlapping(atoms: List[Atom]) -> List[Atom]:
     """CDSL CAS PDFs render some text twice — once for visible glyphs
     and once for the text layer used by accessibility tools. The two
     copies appear as separate page objects at slightly different
-    x-positions but with identical text content. PyMuPDF folds them
-    into one span; here we drop the later copy when an earlier atom
-    at the same y already contains the same text within an
-    overlapping x-range."""
-    if not atoms:
-        return []
-    # Group by rounded y_top so we only compare within the same line.
-    by_line: dict = {}
-    for a in atoms:
-        by_line.setdefault(round(a.y_top, 1), []).append(a)
-
+    x-positions but with identical text content. Some NSDL e-CAS PDFs
+    likewise draw every text run twice as a shadow overlay, the second
+    copy shifted by ~1pt in both x and y. PyMuPDF folds them into one
+    span; here we drop the later copy when an earlier kept atom with the
+    same text lies within `Y_LINE_TOL` of it and overlaps its x-range."""
     keep: List[Atom] = []
-    for y, line_atoms in by_line.items():
-        kept_at_y: List[Atom] = []
-        for a in line_atoms:
-            atxt = a.text.strip()
-            is_dup = False
-            for k in kept_at_y:
-                ktxt = k.text.strip()
-                if atxt != ktxt:
-                    continue
-                # x-range overlap?
-                if a.x_left < k.x_right and k.x_left < a.x_right:
-                    is_dup = True
-                    break
-            if not is_dup:
-                kept_at_y.append(a)
-        keep.extend(kept_at_y)
+    kept_by_text: dict = {}
+    for a in atoms:
+        same_text = kept_by_text.setdefault(a.text.strip(), [])
+        if any(
+            abs(a.y_top - k.y_top) <= Y_LINE_TOL and a.x_left < k.x_right and k.x_left < a.x_right
+            for k in same_text
+        ):
+            continue
+        same_text.append(a)
+        keep.append(a)
     return keep
 
 

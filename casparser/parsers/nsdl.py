@@ -531,6 +531,7 @@ _SECTION_MARKER_MAP = {
     "mutual funds (m)": "mfunds",
     "mutual funds units held with the amc": "mfunds",
     "corporate bonds (c)": "bonds",
+    "sovereign gold bonds (sgb)": "bonds",
 }
 
 # Markers we recognise as 'a new section starts here' but whose rows
