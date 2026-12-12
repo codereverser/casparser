@@ -50,7 +50,7 @@ from casparser.types import (
 
 from . import pageobj
 from ._investor import extract_nsdl_cdsl_investor
-from ._isin import _scheme_name_similarity, resolve_isin_by_amc_code
+from ._isin import resolve_isin_by_amc_code
 from .pageobj import Block
 
 # --- patterns ---
@@ -75,6 +75,9 @@ MF_FOLIO_RE = re.compile(r"^\d{4,}(?:/\d+)?$")
 _PARTIAL_ISIN_RE = re.compile(r"^IN[EF9][0-9A-Z\x02\ufffe\u00ad\n]{3,}")
 # pdfium can return U+0002 (page-object API) or U+FFFE (text API) for a line-ending hyphen.
 LINE_END_HYPHEN = "\x02"
+
+# Scheme code -> descriptive entries (scheme_name, scheme_code, folio, isin, ucc).
+SchemeMeta = Dict[str, List[Dict[str, str]]]
 
 PERIOD_RE = re.compile(
     r"(?:for\s+the\s+period\s+from|statement\s+for\s+the\s+period\s+from)\s+"
@@ -452,7 +455,10 @@ def parse_cdsl(
     # transaction section (detected via the `BO ID :` / `DPID :`
     # marker), and only consume blocks that match the descriptive
     # template (Scheme Name + Scheme Code + ISIN + UCC).
-    scheme_meta: Dict[str, Dict[str, str]] = {}
+    # Scheme code -> every descriptive entry with that code. Codes are not
+    # unique: the Growth and IDCW options of one fund, or two folios of it,
+    # can share one (#169).
+    scheme_meta: SchemeMeta = {}
     pending_scheme: Dict[str, str] = {}
     for b in blocks:
         if b.page < 3:
@@ -482,8 +488,12 @@ def parse_cdsl(
                 pending_scheme["isin"] = im.group(1)
                 if um and um.group(1):
                     pending_scheme["ucc"] = um.group(1)
-                scheme_meta[pending_scheme["scheme_code"]] = dict(pending_scheme)
+                scheme_meta.setdefault(pending_scheme["scheme_code"], []).append(
+                    dict(pending_scheme)
+                )
                 pending_scheme = {}
+
+    inferred_isin_notes: List[str] = []
 
     # Phase 3: walk all post-cover pages for holdings tables.
     # We skip pages 1-2 (cover + roster) because the roster lines
@@ -577,11 +587,11 @@ def parse_cdsl(
                         )
                     )
         elif cur_mode == "mf_holdings":
-            mf = _parse_mf_holdings_row(b, scheme_meta)
+            mf = _parse_mf_holdings_row(b, scheme_meta, inferred_isin_notes)
             if mf:
                 cur_account.mutual_funds.append(mf)
 
-    parse_warnings: List[str] = []
+    parse_warnings: List[str] = list(inferred_isin_notes)
     for ac in ordered_accounts:
         holdings_sum = (
             sum((e.value for e in ac.equities), Decimal(0))
@@ -796,10 +806,12 @@ def _split_scheme_code(name: str) -> Tuple[Optional[str], str]:
 
 def _find_mf_folio_without_isin(
     cells: list,
-    scheme_meta: Dict[str, Dict[str, str]],
+    scheme_meta: SchemeMeta,
 ) -> Optional[int]:
     """Locate the folio cell index when the ISIN cell was omitted."""
-    known_folios = {meta["folio"] for meta in scheme_meta.values() if meta.get("folio")}
+    known_folios = {
+        meta["folio"] for entries in scheme_meta.values() for meta in entries if meta.get("folio")
+    }
     for i in range(1, min(3, len(cells))):
         s = cells[i].text.strip()
         if i == 2:
@@ -811,10 +823,39 @@ def _find_mf_folio_without_isin(
     return None
 
 
+def _normalise_scheme_name(name: str) -> str:
+    """Lowercase alphanumeric tokens, sorted: the form names are compared in."""
+    return " ".join(sorted(re.findall(r"[a-z0-9]+", name.lower())))
+
+
+def _folio_agrees(meta: Dict[str, str], folio: Optional[str]) -> bool:
+    """A folio printed on both the row and the entry must be the same."""
+    return not (folio and meta.get("folio")) or meta["folio"] == folio
+
+
+def _meta_for_missing_isin(
+    entries: List[Dict[str, str]],
+    scheme_name: str,
+    folio: Optional[str],
+) -> Optional[Dict[str, str]]:
+    """The descriptive entry for a holdings row printed without an ISIN, or
+    ``None``. Options or folios can share a scheme code (#169), so exactly one
+    entry must agree on folio and print the same scheme name."""
+    wanted = _normalise_scheme_name(scheme_name)
+    matches = [
+        m
+        for m in entries
+        if ISIN_RE.fullmatch(m.get("isin", ""))
+        and _folio_agrees(m, folio)
+        and _normalise_scheme_name(m.get("scheme_name", "")) == wanted
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _resolve_missing_mf_isin(
     name: Optional[str],
     folio: Optional[str],
-    scheme_meta: Dict[str, Dict[str, str]],
+    scheme_meta: SchemeMeta,
 ) -> Optional[str]:
     """Resolve an ISIN from the ``CODE - Scheme name`` prefix when missing from the row."""
     if not name:
@@ -822,18 +863,35 @@ def _resolve_missing_mf_isin(
     code, scheme_name = _split_scheme_code(name)
     if not code or not scheme_name:
         return None
-    meta = scheme_meta.get(code)
+    meta = _meta_for_missing_isin(scheme_meta.get(code, []), scheme_name, folio)
     if meta:
-        meta_isin = meta.get("isin", "")
-        if ISIN_RE.fullmatch(meta_isin):
-            meta_name = meta.get("scheme_name", "")
-            if (
-                (folio and meta.get("folio") == folio)
-                or not meta_name
-                or _scheme_name_similarity(scheme_name, meta_name) >= 0.55
-            ):
-                return meta_isin
+        return meta["isin"]
     return resolve_isin_by_amc_code(code, scheme_name)
+
+
+def _ucc_for_row(
+    entries: List[Dict[str, str]],
+    isin: str,
+    folio: Optional[str],
+    scheme_name: str,
+) -> Optional[str]:
+    """UCC from the descriptive entry matching the row's ISIN (and folio).
+
+    A shared scheme code must not hand one option's UCC to another (#169). A
+    lone entry whose ISIN didn't parse is used only if its folio agrees and any
+    scheme name it prints is the row's."""
+    same = [m for m in entries if m.get("isin") == isin and _folio_agrees(m, folio)]
+    if len(same) == 1:
+        return same[0].get("ucc")
+    if len(entries) == 1 and not ISIN_RE.fullmatch(entries[0].get("isin", "")):
+        meta = entries[0]
+        meta_name = meta.get("scheme_name", "")
+        if _folio_agrees(meta, folio) and (
+            not meta_name
+            or _normalise_scheme_name(meta_name) == _normalise_scheme_name(scheme_name)
+        ):
+            return meta.get("ucc")
+    return None
 
 
 # --- MF holdings row (the `MUTUAL FUND UNITS HELD AS ON` section) ---
@@ -841,7 +899,8 @@ def _resolve_missing_mf_isin(
 
 def _parse_mf_holdings_row(
     block: Block,
-    scheme_meta: Dict[str, Dict[str, str]],
+    scheme_meta: SchemeMeta,
+    notes: Optional[List[str]] = None,
 ) -> Optional[MutualFund]:
     """MF holdings table row. Known templates:
 
@@ -934,8 +993,19 @@ def _parse_mf_holdings_row(
 
     if isin is None:
         isin = _resolve_missing_mf_isin(name, folio, scheme_meta)
+        code, _ = _split_scheme_code(name or "")
         if isin is None:
+            if notes is not None and code:
+                notes.append(
+                    f"CDSL MF holding with scheme code {code} printed no ISIN and "
+                    "could not be identified; left out"
+                )
             return None
+        if notes is not None:
+            notes.append(
+                f"CDSL MF holding with scheme code {code} printed no ISIN; "
+                f"inferred {isin} from the scheme code and name"
+            )
 
     balance = _to_decimal(numerics[0])
     nav = _to_decimal(numerics[1])
@@ -949,14 +1019,12 @@ def _parse_mf_holdings_row(
         value = _to_decimal(numerics[2])
     pnl, ret = _resolve_cdsl_mf_pnl_returns(numerics, value, invested, has_distrib_col)
 
-    # Pull UCC from scheme_meta keyed on scheme_code (prefix of name)
+    # UCC from the descriptive entry for this row (scheme code is the name prefix).
     ucc = None
     if name:
-        code, _ = _split_scheme_code(name)
+        code, scheme_name = _split_scheme_code(name)
         if code:
-            meta = scheme_meta.get(code)
-            if meta:
-                ucc = meta.get("ucc")
+            ucc = _ucc_for_row(scheme_meta.get(code, []), isin, folio, scheme_name)
 
     return MutualFund(
         name=name,

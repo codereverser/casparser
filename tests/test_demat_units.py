@@ -20,6 +20,7 @@ from casparser.parsers.pageobj import (
     _join_column_atoms,
     blocks_from_atoms,
 )
+from casparser.types import InvestorInfo
 
 
 def _cell(
@@ -1433,13 +1434,15 @@ class TestMissingISINMFHoldings:
 
         block = _mf_row({22.0: ["99X - Custom Scheme Name - Direct Growth"]})
         meta = {
-            "99X": {
-                "scheme_code": "99X",
-                "scheme_name": "Custom Scheme Name - Direct Growth",
-                "folio": "1234567890",
-                "isin": "INF999A01BC1",
-                "ucc": "UCC123",
-            }
+            "99X": [
+                {
+                    "scheme_code": "99X",
+                    "scheme_name": "Custom Scheme Name - Direct Growth",
+                    "folio": "1234567890",
+                    "isin": "INF999A01BC1",
+                    "ucc": "UCC123",
+                }
+            ]
         }
         mf = cdsl_p._parse_mf_holdings_row(block, meta)
         assert mf is not None
@@ -1450,7 +1453,7 @@ class TestMissingISINMFHoldings:
         b_db = _mf_row(
             {22.0: ["32Z - Aditya Birla Sun Life Corporate Bond Fund - Direct Plan - Growth"]}
         )
-        bad_meta = {"32Z": {"scheme_code": "32Z", "isin": "UCC", "ucc": "U99"}}
+        bad_meta = {"32Z": [{"scheme_code": "32Z", "isin": "UCC", "ucc": "U99"}]}
         mf_db = cdsl_p._parse_mf_holdings_row(b_db, bad_meta)
         assert mf_db is not None
         assert mf_db.isin == "INF209K01S38"
@@ -1539,9 +1542,9 @@ class TestCDSLBalanceWarnings:
         data = self._run_parse_cdsl(monkeypatch, blocks)
         assert len(data.accounts) == 1
         assert len(data.accounts[0].mutual_funds) == 1
-        assert len(data.parse_warnings) == 1
-        assert "2500.00" in data.parse_warnings[0]
-        assert "5000.00" in data.parse_warnings[0]
+        left_out, balance = data.parse_warnings
+        assert "scheme code NOPE printed no ISIN" in left_out and "left out" in left_out
+        assert "2500.00" in balance and "5000.00" in balance
 
     def test_no_warning_when_balance_matches(self, monkeypatch):
         blocks = [
@@ -1898,3 +1901,157 @@ class TestNPS:
         # no page furniture leaked into the scheme name
         for junk in ("VINEET", "Central", "Page", "CONSOLIDATED", "Scheme Name"):
             assert junk not in s.scheme
+
+
+class TestSharedSchemeCode:
+    """#169: CDSL scheme codes are not unique per holding. The Growth and IDCW
+    options of one fund (or two folios of it) can share a code, so neither the
+    inferred ISIN nor the UCC may come from "the" entry for that code."""
+
+    GROWTH = "Fictiva Flexi Cap Fund - Direct Plan - Growth"
+    IDCW = "Fictiva Flexi Cap Fund - Direct Plan - IDCW"
+
+    @staticmethod
+    def _block(page, *cells):
+        return Block(page, [Cell(x, x + 40, 500, 490, text, []) for x, text in cells])
+
+    def _details(self, name, folio, isin, ucc):
+        return [
+            self._block(3, (20, f"Scheme Name : {name}"), (380, "Scheme Code : FF1")),
+            self._block(3, (20, f"Folio No : {folio}")),
+            self._block(3, (20, f"ISIN : {isin}"), (380, f"UCC : {ucc}")),
+        ]
+
+    def _parse(self, monkeypatch, details, rows):
+        numbers = [
+            (219, "DIRECT"),
+            (269, "100.000"),
+            (299, "25.0000"),
+            (348, "2,000.00"),
+            (398, "2,500.00"),
+        ]
+        blocks = [
+            self._block(
+                2, (20, "Mutual Fund Folios"), (140, "2 Folios"), (200, "2"), (300, "5,000.00")
+            ),
+            *details,
+            self._block(3, (20, "MUTUAL FUND UNITS HELD AS ON 31-03-2026")),
+            *[self._block(3, *cells, *numbers) for cells in rows],
+        ]
+        monkeypatch.setattr(cdsl_p.pageobj, "extract_atoms", lambda *a, **k: [])
+        monkeypatch.setattr(cdsl_p.pageobj, "blocks_from_atoms", lambda atoms: blocks)
+        monkeypatch.setattr(
+            cdsl_p,
+            "extract_nsdl_cdsl_investor",
+            lambda *a, **k: InvestorInfo(name="Test", email="", address="", mobile=""),
+        )
+        return cdsl_p.parse_cdsl("unused.pdf", "")
+
+    @pytest.mark.parametrize("growth_first", [True, False])
+    def test_options_sharing_a_code_keep_their_own_isin_and_ucc(self, monkeypatch, growth_first):
+        growth = self._details(self.GROWTH, "1234567890", "INFZ90K01FG9", "UCC001")
+        idcw = self._details(self.IDCW, "1234567890", "INFZ90K01FI5", "UCC002")
+        details = [*growth, *idcw] if growth_first else [*idcw, *growth]
+        rows = [
+            [(20, f"FF1 - {self.GROWTH}"), (167, "1234567890")],  # no ISIN cell
+            [(20, f"FF1 - {self.IDCW}"), (112, "INFZ90K01FI5"), (167, "1234567890")],
+        ]
+        data = self._parse(monkeypatch, details, rows)
+        got = {mf.name: (mf.isin, mf.ucc) for mf in data.accounts[0].mutual_funds}
+        assert got == {
+            f"FF1 - {self.GROWTH}": ("INFZ90K01FG9", "UCC001"),
+            f"FF1 - {self.IDCW}": ("INFZ90K01FI5", "UCC002"),
+        }
+        # The inferred ISIN is reported, not silent.
+        assert any("inferred INFZ90K01FG9" in w for w in data.parse_warnings)
+
+    def test_ambiguous_shared_code_does_not_guess_from_the_statement(self, monkeypatch):
+        # Two entries share the code and neither name matches the row exactly:
+        # no statement entry is trusted, and with no ISIN database match the
+        # row is not invented.
+        monkeypatch.setattr(cdsl_p, "resolve_isin_by_amc_code", lambda code, name: None)
+        details = [
+            *self._details(self.GROWTH, "1234567890", "INFZ90K01FG9", "UCC001"),
+            *self._details(self.IDCW, "1234567890", "INFZ90K01FI5", "UCC002"),
+        ]
+        rows = [[(20, "FF1 - Fictiva Flexi Cap Fund - Direct Plan"), (167, "1234567890")]]
+        data = self._parse(monkeypatch, details, rows)
+        assert data.accounts[0].mutual_funds == []
+
+    def test_lone_entry_for_another_option_is_not_used(self, monkeypatch):
+        # Only the IDCW option has a descriptive entry. Its name is similar to
+        # the Growth row's, but it names a different option: the Growth row
+        # gets neither its ISIN nor its UCC.
+        monkeypatch.setattr(cdsl_p, "resolve_isin_by_amc_code", lambda code, name: None)
+        details = self._details(self.IDCW, "1234567890", "INFZ90K01FI5", "UCC002")
+        rows = [
+            [(20, f"FF1 - {self.GROWTH}"), (167, "1234567890")],
+            [(20, f"FF1 - {self.GROWTH}"), (112, "INFZ90K01FG9"), (167, "1234567890")],
+        ]
+        data = self._parse(monkeypatch, details, rows)
+        got = [(mf.isin, mf.ucc) for mf in data.accounts[0].mutual_funds]
+        assert got == [("INFZ90K01FG9", None)]
+        assert not any("inferred" in w for w in data.parse_warnings)
+
+    def test_lone_entry_must_print_the_rows_scheme_name(self, monkeypatch):
+        # A statement entry is used only when it names the row's scheme. A
+        # near-match is not guessed: the row is left out, with a warning.
+        monkeypatch.setattr(cdsl_p, "resolve_isin_by_amc_code", lambda code, name: None)
+        details = self._details(self.GROWTH, "1234567890", "INFZ90K01FG9", "UCC001")
+        rows = [
+            [
+                (20, "FF1 - Fictiva Flexi Cap Fund - Direct Plan - Growth Option"),
+                (167, "1234567890"),
+            ]
+        ]
+        data = self._parse(monkeypatch, details, rows)
+        assert data.accounts[0].mutual_funds == []
+        assert any("FF1 printed no ISIN" in w and "left out" in w for w in data.parse_warnings)
+
+
+class TestAmcCodeLookupLimits:
+    """The ISIN database fallback returns an ISIN only when the match is clear."""
+
+    @staticmethod
+    def _db(path, rows):
+        import sqlite3
+        from contextlib import closing
+
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute(
+                "CREATE TABLE scheme(id INTEGER PRIMARY KEY, name TEXT, isin TEXT, "
+                "amfi_code TEXT, type TEXT, rta TEXT, rta_code TEXT, amc_code TEXT)"
+            )
+            conn.executemany(
+                "INSERT INTO scheme(name, isin, amc_code) VALUES (?, ?, ?)",
+                rows,
+            )
+
+    def test_name_without_the_option_is_not_guessed(self, tmp_path, monkeypatch):
+        db = tmp_path / "isin.db"
+        self._db(
+            db,
+            [
+                ("Fictiva Prima Fund - IDCW - Payout", "INFZ90K01PA1", "001"),
+                ("Fictiva Prima Fund - IDCW - Reinvestment", "INFZ90K01RE2", "001"),
+            ],
+        )
+        monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
+        assert cdsl_p.resolve_isin_by_amc_code("001", "Fictiva Prima Fund - IDCW") is None
+        assert (
+            cdsl_p.resolve_isin_by_amc_code("001", "Fictiva Prima Fund - IDCW - Payout")
+            == "INFZ90K01PA1"
+        )
+
+    def test_code_shared_by_many_isins_is_not_resolved(self, tmp_path, monkeypatch):
+        db = tmp_path / "isin.db"
+        rows = [(f"Fictiva Fund {i} - Growth", f"INFZ90K01X{i:02d}", "F") for i in range(6)]
+        self._db(db, rows)
+        monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
+        assert cdsl_p.resolve_isin_by_amc_code("F", "Fictiva Fund 3 - Growth") is None
+
+    def test_weak_name_match_is_not_resolved(self, tmp_path, monkeypatch):
+        db = tmp_path / "isin.db"
+        self._db(db, [("Fictiva Liquid Fund - Growth", "INFZ90K01LQ6", "LQ")])
+        monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
+        assert cdsl_p.resolve_isin_by_amc_code("LQ", "Other House Equity Fund") is None
