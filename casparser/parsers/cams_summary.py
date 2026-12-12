@@ -18,6 +18,7 @@ Returns the `CASData` shape produced by `casparser.read_cas_pdf`.
 from __future__ import annotations
 
 import re
+import statistics
 from decimal import Decimal
 from typing import List, Optional
 
@@ -269,10 +270,10 @@ def _leading_digits(text: str) -> int:
     return len(head)
 
 
-# A number's glyphs advance by the same step: within one number, the step after
-# a digit (or after a "," or ".") varies by under 5% across the corpus. A
-# glyph whose step to the number is wider than this belongs to another cell.
-PITCH_TOLERANCE = 1.1
+# A number's glyphs advance by the same step. Across the corpus, every glyph a
+# wide amount extends over is within 0.5% of the amount's own step; a glyph
+# stepping further from it, wider or narrower, belongs to another cell.
+PITCH_TOLERANCE = 0.02
 
 
 def _pen_x(c: Char) -> float:
@@ -293,7 +294,8 @@ def _fits_pitch(glyph: Char, number: List[Char]) -> bool:
     steps = [_pen_x(b) - _pen_x(a) for a, b in zip(number, number[1:]) if _pitch_class(a) == kind]
     if not steps:
         return True
-    return _pen_x(number[0]) - _pen_x(glyph) <= max(steps) * PITCH_TOLERANCE
+    pitch = statistics.median(steps)
+    return abs(_pen_x(number[0]) - _pen_x(glyph) - pitch) <= pitch * PITCH_TOLERANCE
 
 
 def _number_start(run: List[Char], zone_lo: float) -> int:

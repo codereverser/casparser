@@ -195,3 +195,98 @@ def test_wide_amount_follows_pen_positions_not_ink_boxes(parse_row):
     scheme = parse_row(line)
     assert scheme.valuation.cost == Decimal("210000000.00")
     assert scheme.valuation.value == Decimal("210000000.00")
+
+
+# --- rows read back from a real PDF, so glyph boxes and pen positions are pdfium's
+
+
+def _summary_pdf(path, name: str, cost: str, name_step: float) -> None:
+    """One SUMMARY header and row in Helvetica 7pt. The name's last glyph's pen
+    origin sits ``name_step`` pts left of the cost's first."""
+    import ctypes
+
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw
+
+    size, y = 7.0, 680.0
+    adv = {**dict.fromkeys("0123456789", 0.556), ",": 0.278, ".": 0.278}
+
+    def width(text):
+        return sum(adv[c] for c in text) * size
+
+    doc = raw.FPDF_CreateNewDocument()
+    page = raw.FPDFPage_New(doc, 0, 842, 595)
+
+    def put(text, x, at=y):
+        obj = raw.FPDFPageObj_NewTextObj(doc, b"Helvetica", ctypes.c_float(size))
+        buf = ctypes.create_string_buffer((text + "\0").encode("utf-16-le"))
+        raw.FPDFText_SetText(obj, ctypes.cast(buf, ctypes.POINTER(raw.FPDF_WCHAR)))
+        raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, x, at)
+        raw.FPDFPage_InsertObject(page, obj)
+
+    for text, x in [("Folio No.", 30), ("ISIN", 92), ("Scheme Name", 156), ("NAV Date", 556)]:
+        put(text, x, 700)
+    for text, x_hi in [("Cost Value", 470), ("Unit Balance", 540), ("NAV", 650)]:
+        put(text, x_hi - 3.3 * len(text), 700)
+    put("Market Value", 730 - 3.3 * 12, 700)
+    put("Registrar", 748, 700)
+    cost_x0 = 470 - width(cost)
+    # Helvetica advances for the name's letters aren't tabulated here, so the
+    # name ends in digits and is placed by its digits' advances from the right.
+    head, digits = name.rstrip("0123456789"), name[len(name.rstrip("0123456789")) :]
+    digits_x0 = cost_x0 - name_step - width(digits[:-1])
+    put(digits, digits_x0)
+    head = head.rstrip()
+    put(head, digits_x0 - 3.0 - 3.3 * len(head))  # a space before the digits
+    put("91234567", 30)
+    put("INFZ90K01FC8", 92)
+    for text, x_hi in [(cost, 470), ("10,000.000", 540), ("100.0000", 650), ("10,00,000.00", 730)]:
+        put(text, x_hi - width(text))
+    put("31-Mar-2026", 556)
+    put("CAMS", 748)
+    raw.FPDFPage_GenerateContent(page)
+    raw.FPDF_ClosePage(page)
+    pdfium.PdfDocument(doc).save(path)
+
+
+@pytest.fixture
+def parse_pdf_row(monkeypatch, tmp_path):
+    from casparser.parsers.extract import extract_pages
+
+    def run(name: str, cost: str, name_step: float):
+        path = tmp_path / "summary.pdf"
+        _summary_pdf(path, name, cost, name_step)
+        pages = extract_pages(str(path), "")
+        monkeypatch.setattr(cams_summary, "extract_pages", lambda *a, **k: pages)
+        monkeypatch.setattr(
+            cams_summary,
+            "extract_cams_kfin_investor",
+            lambda *a, **k: InvestorInfo(name="X", email="", address="", mobile=""),
+        )
+        (folio,) = cams_summary.parse(str(path), "").folios
+        (scheme,) = folio.schemes
+        return scheme
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "name_step",
+    [
+        3.56,  # narrower than the cost's 3.89pt digit pitch (#170)
+        3.89 + 0.1,  # 0.1pt wider
+        3.89 + 0.8,
+    ],
+)
+def test_pdf_name_digit_off_the_cost_pitch_stays_in_name(parse_pdf_row, name_step):
+    scheme = parse_pdf_row(
+        "FFMP12-Fictiva Fixed Maturity Plan - Option 4", "1,00,00,000.00", name_step
+    )
+    assert scheme.scheme == "Fictiva Fixed Maturity Plan - Option 4"
+    assert scheme.valuation.cost == Decimal("10000000.00")
+
+
+@pytest.mark.parametrize("cost", ["1,00,00,000.00", "21,00,00,000.00", "123,456,789.01"])
+def test_pdf_wide_cost_reads_whole(parse_pdf_row, cost):
+    scheme = parse_pdf_row("FFMP12-Fictiva Fixed Maturity Plan - Option 4", cost, 3.89 + 3.0)
+    assert scheme.valuation.cost == Decimal(cost.replace(",", ""))
