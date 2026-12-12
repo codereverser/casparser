@@ -1542,9 +1542,9 @@ class TestCDSLBalanceWarnings:
         data = self._run_parse_cdsl(monkeypatch, blocks)
         assert len(data.accounts) == 1
         assert len(data.accounts[0].mutual_funds) == 1
-        assert len(data.parse_warnings) == 1
-        assert "2500.00" in data.parse_warnings[0]
-        assert "5000.00" in data.parse_warnings[0]
+        left_out, balance = data.parse_warnings
+        assert "scheme code NOPE printed no ISIN" in left_out and "left out" in left_out
+        assert "2500.00" in balance and "5000.00" in balance
 
     def test_no_warning_when_balance_matches(self, monkeypatch):
         blocks = [
@@ -1993,36 +1993,20 @@ class TestSharedSchemeCode:
         assert got == [("INFZ90K01FG9", None)]
         assert not any("inferred" in w for w in data.parse_warnings)
 
-    def test_lone_entry_still_describes_a_truncated_row_name(self, monkeypatch):
-        # A row name cut short before its option still takes the ISIN and UCC
-        # of the code's only entry: nothing in it names a different option.
+    def test_lone_entry_must_print_the_rows_scheme_name(self, monkeypatch):
+        # A statement entry is used only when it names the row's scheme. A
+        # near-match is not guessed: the row is left out, with a warning.
         monkeypatch.setattr(cdsl_p, "resolve_isin_by_amc_code", lambda code, name: None)
         details = self._details(self.GROWTH, "1234567890", "INFZ90K01FG9", "UCC001")
-        rows = [[(20, "FF1 - Fictiva Flexi Cap Fund - Direct"), (167, "1234567890")]]
+        rows = [
+            [
+                (20, "FF1 - Fictiva Flexi Cap Fund - Direct Plan - Growth Option"),
+                (167, "1234567890"),
+            ]
+        ]
         data = self._parse(monkeypatch, details, rows)
-        got = [(mf.isin, mf.ucc) for mf in data.accounts[0].mutual_funds]
-        assert got == [("INFZ90K01FG9", "UCC001")]
-
-
-@pytest.mark.parametrize(
-    "name, other, conflict",
-    [
-        ("Fund - Direct Plan - Growth", "Fund - Direct Plan - IDCW", True),
-        ("Fund - Direct Plan - Growth", "Fund - Regular Plan - Growth", True),
-        ("Fund - IDCW Payout", "Fund - Dividend Reinvestment", True),
-        ("Fund - Daily IDCW", "Fund - Weekly IDCW", True),
-        ("Fund - IDCW", "Fund - Dividend", False),
-        ("Fund - Direct", "Fund - Direct Plan - Growth", False),
-        ("Fund - Direct Plan - Growth", "Fund Direct Growth Option", False),
-        # A variant word in the fund's own name is not its option.
-        ("Fictiva Growth Fund - Direct", "Fictiva Growth Fund - Direct Plan - IDCW", False),
-        ("Fictiva Regular Savings Fund - Dir", "Fictiva Regular Savings Fund - Direct", False),
-        ("Fictiva Growth Fund - Direct Plan - Growth", "Fictiva Growth Fund - IDCW", True),
-        ("Fund - Growth", "Fund - Income Distribution cum Capital Withdrawal", True),
-    ],
-)
-def test_variants_conflict(name, other, conflict):
-    assert cdsl_p._variants_conflict(name, other) is conflict
+        assert data.accounts[0].mutual_funds == []
+        assert any("FF1 printed no ISIN" in w and "left out" in w for w in data.parse_warnings)
 
 
 class TestAmcCodeLookupLimits:
