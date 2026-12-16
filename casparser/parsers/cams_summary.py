@@ -18,6 +18,7 @@ Returns the `CASData` shape produced by `casparser.read_cas_pdf`.
 from __future__ import annotations
 
 import re
+import statistics
 from decimal import Decimal
 from typing import List, Optional
 
@@ -250,6 +251,78 @@ def _glyph_runs(chars: List[Char]) -> List[List[Char]]:
     return runs
 
 
+# A group of exactly two digits between commas only occurs in Indian grouping
+# ("1,00,00,000.00"), whose leading group has at most 2 digits; western grouping
+# ("12,345,678.00") allows 3.
+_INDIAN_GROUP_RE = re.compile(r",\d{2},")
+
+
+def _leading_group_limit(text: str) -> Optional[int]:
+    """Most digits a well-formed amount can have before its first comma.
+    ``None`` for an ungrouped number (no commas), which has no limit."""
+    if "," not in text:
+        return None
+    return 2 if _INDIAN_GROUP_RE.search(text) else 3
+
+
+def _leading_digits(text: str) -> int:
+    head = text.split(",", 1)[0] if "," in text else ""
+    return len(head)
+
+
+# A number's glyphs advance by the same step. Across the corpus, every glyph a
+# wide amount extends over is within 0.5% of the amount's own step; a glyph
+# stepping further from it, wider or narrower, belongs to another cell.
+PITCH_TOLERANCE = 0.02
+
+
+def _pen_x(c: Char) -> float:
+    """Where the glyph's pen position is. Ink boxes vary with the glyph's shape
+    ("1" is narrow); the pen advances by a fixed width per glyph."""
+    return c.ox if c.ox is not None else c.x0
+
+
+def _pitch_class(c: Char) -> str:
+    return "digit" if c.text.isdigit() else "separator"
+
+
+def _fits_pitch(glyph: Char, number: List[Char]) -> bool:
+    """Whether ``glyph``, printed just left of ``number``, steps to it the way
+    the number's own glyphs of the same kind step to their neighbours. With
+    nothing to compare against, it fits."""
+    kind = _pitch_class(glyph)
+    steps = [_pen_x(b) - _pen_x(a) for a, b in zip(number, number[1:]) if _pitch_class(a) == kind]
+    if not steps:
+        return True
+    pitch = statistics.median(steps)
+    return abs(_pen_x(number[0]) - _pen_x(glyph) - pitch) <= pitch * PITCH_TOLERANCE
+
+
+def _number_start(run: List[Char], zone_lo: float) -> int:
+    """Index of the first glyph of ``run`` that belongs to the number in a
+    right-aligned column whose zone starts at ``zone_lo``.
+
+    Glyphs inside the zone always belong to it. A number wider than the zone
+    (₹1 crore is "1,00,00,000.00") continues to its left while each glyph
+    keeps the number's pitch and the amount stays well-formed. Digits that
+    end the previous cell (a scheme name ending in "Option 12", #170) break
+    the pitch, and once the leading group is full nothing further left can
+    belong to the number, however tightly it is printed."""
+    start = next(
+        (i for i, c in enumerate(run) if (c.x0 + c.x1) / 2 >= zone_lo),
+        len(run),
+    )
+    limit = _leading_group_limit("".join(c.text for c in run))
+    while start > 0:
+        candidate = "".join(c.text for c in run[start - 1 :])
+        if limit is not None and _leading_digits(candidate) > limit:
+            break
+        if not _fits_pitch(run[start - 1], run[start:]):
+            break
+        start -= 1
+    return start
+
+
 def assign_summary_cells(line: Line, columns: List[Column]) -> dict[str, str]:
     ranges = _summary_column_ranges(columns)
 
@@ -260,15 +333,17 @@ def assign_summary_cells(line: Line, columns: List[Column]) -> dict[str, str]:
                 return col
         return None
 
+    zone_lo = {col.label: lo for col, lo, _ in ranges}
     cells: dict[str, list[Char]] = {c.label: [] for c in columns}
     for run in _glyph_runs(line.chars):
-        # A number that ends in a right-aligned column goes there whole,
-        # so a value wider than NUMERIC_WIDTH (₹1 crore is
-        # "1,00,00,000.00") keeps its leading digits.
+        # A number that ends in a right-aligned column goes there, including
+        # any leading digits printed left of the zone when the value is wider
+        # than NUMERIC_WIDTH (see _number_start).
         col = column_at(run[-1])
         if col is not None and col.alignment == "right":
-            cells[col.label].extend(run)
-            continue
+            start = _number_start(run, zone_lo[col.label])
+            cells[col.label].extend(run[start:])
+            run = run[:start]
         for ch in run:
             if (col := column_at(ch)) is not None:
                 cells[col.label].append(ch)
