@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.5.1
+
+### Fixed
+
+- **NSDL: demat accounts no longer vanish when text is drawn twice.** Some NSDL
+  e-CAS PDFs draw every text run twice, the second copy shifted by about 1 pt
+  like a shadow. The doubled account-type labels hid every demat account and
+  its holdings. A copy of the same text within 1.5 pt is now dropped. (#172,
+  #173)
+- **NSDL: Sovereign Gold Bond holdings are read.** The `Sovereign Gold Bonds
+  (SGB)` table is now parsed as bonds; its rows were dropped. (#172, #173)
+- **KFintech detailed: `valuation.cost` is filled again.** KFintech prints
+  `Total Cost Value : INR 500.00`; the `INR` stopped the amount from being read,
+  so `cost` was `None` for every scheme. Regression in 1.0.0. (#175)
+- **CAMS/KFintech detailed: very wide amounts and units read whole.** A number
+  too wide for its column lost its leading digits or opening bracket to the
+  description, so `(10,00,00,000.00)` came back positive and
+  `1,00,00,00,000.00` as `0.00`. (#161, #176)
+- **Summary statements: scheme-name digits no longer merge into Cost Value.**
+  A scheme name ending in digits (e.g. `Option 12`) printed close to the Cost
+  column could be read into a wide amount (`12,10,00,000.00` instead of
+  `10,00,000.00`). A number now extends past its column only while its digits
+  keep the number's own spacing and it stays a well-formed amount, so wide
+  crore values still read whole. Regression in 1.5.0. (#170)
+- **CDSL: holdings that share a scheme code no longer swap ISIN or UCC.** The
+  Growth and IDCW options (or two folios) of one fund can share a scheme code.
+  A row printed without an ISIN now takes one from the statement's scheme
+  details only when exactly one entry matches its folio and prints the same
+  scheme name, and the UCC comes from the entry matching the row's ISIN. An
+  inferred ISIN is reported in `parse_warnings`. Regression in 1.5.0. (#169)
+- **CDSL: the ISIN database fallback no longer guesses.** For a row with no
+  ISIN, a scheme code that covers more than 5 ISINs, a weak name match, or a
+  name that doesn't say which option it is (Payout vs Reinvestment) no longer
+  picks the closest name. A row that can't be identified is left out, with a
+  `parse_warnings` entry naming its scheme code.
+
 ## 1.5.0
 
 ### New
