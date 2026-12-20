@@ -70,8 +70,17 @@ HEADER_BOT = [
 ]
 
 
+DEFAULT_FOOTER = L(
+    560,
+    (30, "Closing Unit Balance: 5.000 NAV on 30-Jun-2024: INR 100.0000"),
+    (330, "Valuation on 30-Jun-2024: INR 500.00"),
+)
+
+
 def _statement(
-    rows: list[Line], header: tuple[list, list] = (HEADER_TOP, HEADER_BOT)
+    rows: list[Line],
+    header: tuple[list, list] = (HEADER_TOP, HEADER_BOT),
+    footer: Line = DEFAULT_FOOTER,
 ) -> list[Page]:
     """One synthetic page: period, AMC, folio, scheme header, opening
     balance, column header, `rows`, closing balance + footer."""
@@ -84,20 +93,20 @@ def _statement(
         L(700, *header[0]),
         L(692, *header[1]),
         *rows,
-        L(
-            560,
-            (30, "Closing Unit Balance: 5.000 NAV on 30-Jun-2024: INR 100.0000"),
-            (330, "Valuation on 30-Jun-2024: INR 500.00"),
-        ),
+        footer,
     ]
     return [Page(number=1, lines=lines)]
 
 
 @pytest.fixture
 def parse_lines(monkeypatch):
-    def run(rows: list[Line], header: tuple[list, list] = (HEADER_TOP, HEADER_BOT)):
+    def run(
+        rows: list[Line],
+        header: tuple[list, list] = (HEADER_TOP, HEADER_BOT),
+        footer: Line = DEFAULT_FOOTER,
+    ):
         monkeypatch.setattr(
-            cams_detailed, "extract_pages", lambda *a, **k: _statement(rows, header)
+            cams_detailed, "extract_pages", lambda *a, **k: _statement(rows, header, footer)
         )
         monkeypatch.setattr(
             cams_detailed,
@@ -330,3 +339,35 @@ class TestNavDerived:
         txns = _txns(parse_lines([purchase_no_price, REDEMPTION_ROW]))
         assert [t.nav for t in txns] == [Decimal("99.9950"), Decimal("100.0000")]
         assert [t.nav_derived for t in txns] == [True, False]
+
+
+class TestCostValue:
+    """`Total Cost Value` on the scheme footer. KFintech-issued statements
+    print an `INR` token before the amount; CAMS-issued ones do not."""
+
+    def _valuation(self, data):
+        return data.folios[0].schemes[0].valuation
+
+    def test_kfintech_footer_with_inr(self, parse_lines):
+        footer = L(
+            560,
+            (30, "Closing Unit Balance: 5.000 NAV on 30-Jun-2024 : INR 100.0000"),
+            (290, "Total Cost Value : INR 500.00"),
+            (425, "Market Value on 30-Jun-2024 : INR 762.00"),
+        )
+        valuation = self._valuation(parse_lines([PURCHASE_ROW, REDEMPTION_ROW], footer=footer))
+        assert valuation.cost == Decimal("500.00")
+        # The Market Value on the same line must not leak into cost.
+        assert valuation.value == Decimal("762.00")
+        assert valuation.nav == Decimal("100.0000")
+
+    def test_cams_footer_without_inr(self, parse_lines):
+        footer = L(
+            560,
+            (30, "Closing Unit Balance: 5.000 NAV on 30-Jun-2024: INR 100.0000"),
+            (290, "Total Cost Value: 500.00"),
+            (425, "Market Value on 30-Jun-2024: INR 762.00"),
+        )
+        valuation = self._valuation(parse_lines([PURCHASE_ROW, REDEMPTION_ROW], footer=footer))
+        assert valuation.cost == Decimal("500.00")
+        assert valuation.value == Decimal("762.00")
