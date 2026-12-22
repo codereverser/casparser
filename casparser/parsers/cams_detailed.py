@@ -45,6 +45,7 @@ from casparser.types import (
     TransactionData,
 )
 
+from ._cells import place_cells
 from ._classify import (
     extract_gift_folio,
     get_parsed_scheme_name,
@@ -52,7 +53,7 @@ from ._classify import (
 )
 from ._investor import extract_cams_kfin_investor
 from ._isin import isin_search
-from .extract import Char, Line, extract_pages
+from .extract import Line, extract_pages
 
 # -----------------------------------------------------------------------------
 # Column anchors
@@ -166,7 +167,8 @@ def _build_columns(words: List[tuple[str, float, float]]) -> List[Column]:
 NUMERIC_ZONE_WIDTH = 55.0  # pts; right-aligned numeric values sit within
 # this width to the left of the column's x_hi. Wide enough for any common
 # Indian-format amount (e.g. "1,23,45,678.90") but narrow enough to exclude
-# wrapped description text that bleeds in from the left.
+# wrapped description text that bleeds in from the left. A wider number still
+# reads whole, because `place_cells` places each number by its last glyph.
 
 
 def _column_ranges(columns: List[Column]) -> List[tuple[Column, float, float]]:
@@ -197,33 +199,10 @@ def _column_ranges(columns: List[Column]) -> List[tuple[Column, float, float]]:
 
 
 def assign_cells(line: Line, columns: List[Column]) -> dict[str, str]:
-    """Bucket each char into a column by x-midpoint, then render each cell
-    text in left-to-right order. Overlay duplicates are already filtered
-    upstream by ``extract.extract_pages`` at the atom level."""
-    ranges = _column_ranges(columns)
-    cells: dict[str, list[Char]] = {c.label: [] for c in columns}
-    for ch in line.chars:
-        x_mid = (ch.x0 + ch.x1) / 2
-        for col, lo, hi in ranges:
-            if lo <= x_mid < hi:
-                cells[col.label].append(ch)
-                break
-    out = {}
-    for label, chars in cells.items():
-        if not chars:
-            continue
-        chars.sort(key=lambda c: c.x0)
-        heights = sorted(c.h for c in chars)
-        h_med = heights[len(heights) // 2]
-        gap = max(1.5, 0.6 * h_med)
-        parts, prev_x1 = [], None
-        for c in chars:
-            if prev_x1 is not None and (c.x0 - prev_x1) > gap:
-                parts.append(" ")
-            parts.append(c.text)
-            prev_x1 = c.x1
-        out[label] = "".join(parts).strip()
-    return out
+    """Bucket each char into a column, then render each cell text in
+    left-to-right order. Overlay duplicates are already filtered upstream by
+    ``extract.extract_pages`` at the atom level."""
+    return place_cells(line, _column_ranges(columns))
 
 
 # -----------------------------------------------------------------------------

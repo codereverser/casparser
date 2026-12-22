@@ -18,7 +18,6 @@ Returns the `CASData` shape produced by `casparser.read_cas_pdf`.
 from __future__ import annotations
 
 import re
-import statistics
 from decimal import Decimal
 from typing import List, Optional
 
@@ -33,10 +32,11 @@ from casparser.types import (
     StatementPeriod,
 )
 
+from ._cells import place_cells
 from ._investor import extract_cams_kfin_investor
 from ._isin import isin_search
 from .cams_detailed import AMC_RE, Column, _decimal
-from .extract import Char, Line, extract_pages
+from .extract import Line, extract_pages
 
 # -----------------------------------------------------------------------------
 # Column anchors
@@ -185,7 +185,7 @@ def _build_summary_columns(words: List[tuple[str, float, float]]) -> List[Column
 # -----------------------------------------------------------------------------
 
 # Numeric zones in SUMMARY are narrower than DETAILED. A wider value
-# still reads whole, because `assign_summary_cells` places each number by
+# still reads whole, because `place_cells` places each number by
 # its last glyph.
 
 NUMERIC_WIDTH = 42.0  # pts; zone left of a right-aligned column's edge
@@ -219,148 +219,8 @@ def _summary_column_ranges(columns: List[Column]) -> List[tuple[Column, float, f
     return ranges
 
 
-def _word_gap(chars: List[Char]) -> float:
-    """x-gap (pts) above which two glyphs belong to different words; the
-    same rule as `Line.text`."""
-    heights = sorted(c.h for c in chars)
-    return max(1.5, 0.6 * heights[len(heights) // 2])
-
-
-NUMBER_GLYPHS = frozenset("0123456789,.")
-
-
-def _glyph_runs(chars: List[Char]) -> List[List[Char]]:
-    """Group a line's glyphs, left to right, into runs: digits, "," and
-    "." with no word gap between them form one run (a number); every
-    other glyph is a run of its own. Numbers in neighbouring cells printed
-    less than a word gap apart join too."""
-    cs = sorted(chars, key=lambda c: c.x0)
-    gap = _word_gap(cs) if cs else 0.0
-    runs: List[List[Char]] = []
-    for c in cs:
-        prev = runs[-1][-1] if runs else None
-        if (
-            prev is not None
-            and prev.text in NUMBER_GLYPHS
-            and c.text in NUMBER_GLYPHS
-            and c.x0 - prev.x1 <= gap
-        ):
-            runs[-1].append(c)
-        else:
-            runs.append([c])
-    return runs
-
-
-# A group of exactly two digits between commas only occurs in Indian grouping
-# ("1,00,00,000.00"), whose leading group has at most 2 digits; western grouping
-# ("12,345,678.00") allows 3.
-_INDIAN_GROUP_RE = re.compile(r",\d{2},")
-
-
-def _leading_group_limit(text: str) -> Optional[int]:
-    """Most digits a well-formed amount can have before its first comma.
-    ``None`` for an ungrouped number (no commas), which has no limit."""
-    if "," not in text:
-        return None
-    return 2 if _INDIAN_GROUP_RE.search(text) else 3
-
-
-def _leading_digits(text: str) -> int:
-    head = text.split(",", 1)[0] if "," in text else ""
-    return len(head)
-
-
-# A number's glyphs advance by the same step. Across the corpus, every glyph a
-# wide amount extends over is within 0.5% of the amount's own step; a glyph
-# stepping further from it, wider or narrower, belongs to another cell.
-PITCH_TOLERANCE = 0.02
-
-
-def _pen_x(c: Char) -> float:
-    """Where the glyph's pen position is. Ink boxes vary with the glyph's shape
-    ("1" is narrow); the pen advances by a fixed width per glyph."""
-    return c.ox if c.ox is not None else c.x0
-
-
-def _pitch_class(c: Char) -> str:
-    return "digit" if c.text.isdigit() else "separator"
-
-
-def _fits_pitch(glyph: Char, number: List[Char]) -> bool:
-    """Whether ``glyph``, printed just left of ``number``, steps to it the way
-    the number's own glyphs of the same kind step to their neighbours. With
-    nothing to compare against, it fits."""
-    kind = _pitch_class(glyph)
-    steps = [_pen_x(b) - _pen_x(a) for a, b in zip(number, number[1:]) if _pitch_class(a) == kind]
-    if not steps:
-        return True
-    pitch = statistics.median(steps)
-    return abs(_pen_x(number[0]) - _pen_x(glyph) - pitch) <= pitch * PITCH_TOLERANCE
-
-
-def _number_start(run: List[Char], zone_lo: float) -> int:
-    """Index of the first glyph of ``run`` that belongs to the number in a
-    right-aligned column whose zone starts at ``zone_lo``.
-
-    Glyphs inside the zone always belong to it. A number wider than the zone
-    (₹1 crore is "1,00,00,000.00") continues to its left while each glyph
-    keeps the number's pitch and the amount stays well-formed. Digits that
-    end the previous cell (a scheme name ending in "Option 12", #170) break
-    the pitch, and once the leading group is full nothing further left can
-    belong to the number, however tightly it is printed."""
-    start = next(
-        (i for i, c in enumerate(run) if (c.x0 + c.x1) / 2 >= zone_lo),
-        len(run),
-    )
-    limit = _leading_group_limit("".join(c.text for c in run))
-    while start > 0:
-        candidate = "".join(c.text for c in run[start - 1 :])
-        if limit is not None and _leading_digits(candidate) > limit:
-            break
-        if not _fits_pitch(run[start - 1], run[start:]):
-            break
-        start -= 1
-    return start
-
-
 def assign_summary_cells(line: Line, columns: List[Column]) -> dict[str, str]:
-    ranges = _summary_column_ranges(columns)
-
-    def column_at(ch: Char) -> Optional[Column]:
-        x_mid = (ch.x0 + ch.x1) / 2
-        for col, lo, hi in ranges:
-            if lo <= x_mid < hi:
-                return col
-        return None
-
-    zone_lo = {col.label: lo for col, lo, _ in ranges}
-    cells: dict[str, list[Char]] = {c.label: [] for c in columns}
-    for run in _glyph_runs(line.chars):
-        # A number that ends in a right-aligned column goes there, including
-        # any leading digits printed left of the zone when the value is wider
-        # than NUMERIC_WIDTH (see _number_start).
-        col = column_at(run[-1])
-        if col is not None and col.alignment == "right":
-            start = _number_start(run, zone_lo[col.label])
-            cells[col.label].extend(run[start:])
-            run = run[:start]
-        for ch in run:
-            if (col := column_at(ch)) is not None:
-                cells[col.label].append(ch)
-    out = {}
-    for label, chars in cells.items():
-        if not chars:
-            continue
-        chars.sort(key=lambda c: c.x0)
-        gap = _word_gap(chars)
-        parts, prev_x1 = [], None
-        for c in chars:
-            if prev_x1 is not None and (c.x0 - prev_x1) > gap:
-                parts.append(" ")
-            parts.append(c.text)
-            prev_x1 = c.x1
-        out[label] = "".join(parts).strip()
-    return out
+    return place_cells(line, _summary_column_ranges(columns))
 
 
 # -----------------------------------------------------------------------------
