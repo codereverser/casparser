@@ -267,7 +267,7 @@ VALUATION_RE = re.compile(
     r"(?:Valuation|Market\s+Value)\s+on\s+(\d{2}-[A-Za-z]{3}-\d{4})\s*:\s*INR\s*([\d,.]+)",
     re.I,
 )
-COST_VALUE_RE = re.compile(r"Total\s+Cost\s+Value\s*:?\s*([\d,.]+)", re.I)
+COST_VALUE_RE = re.compile(r"Total\s+Cost\s+Value\s*:?\s*(?:INR\s*)?([\d,.]+)", re.I)
 # Nominee block on the folio header. Three optional name slots; an
 # empty slot ("Nominee 2: ") means no nominee at that position.
 NOMINEE_RE = re.compile(
