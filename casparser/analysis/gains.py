@@ -752,6 +752,9 @@ class CapitalGainsReport:
             "LTCG Realized",
             "LTCG Taxable",
             "STCG",
+            "Purchase NAV",
+            "Sale NAV",
+            "Folio",
         ]
         with io.StringIO() as csv_fp:
             writer = csv.writer(csv_fp)
@@ -774,6 +777,9 @@ class CapitalGainsReport:
                         gain.ltcg,
                         gain.ltcg_taxable,
                         gain.stcg,
+                        gain.purchase_nav,
+                        gain.sale_nav,
+                        gain.fund.folio,
                     ]
                 )
             csv_fp.seek(0)
