@@ -670,3 +670,61 @@ class TestFolioHolderNameParse:
             ],
         )
         assert data.folios[0].name is None
+
+
+class TestReadCasPdfCsvOutput:
+    """`read_cas_pdf(output="csv")` follows the statement type, like the CLI."""
+
+    @staticmethod
+    def _parsed(cas_type):
+        from casparser.enums import FileType
+        from casparser.types import CASData, Folio, InvestorInfo, StatementPeriod
+
+        scheme = Scheme(
+            scheme="Test Fund - Growth",
+            rta_code="TF1",
+            rta="CAMS",
+            isin="INF000000001",
+            open=Decimal("0"),
+            close=Decimal("10"),
+            close_calculated=Decimal("10"),
+            valuation=SchemeValuation(date="2021-03-31", nav=Decimal("12"), value=Decimal("120")),
+            transactions=[],
+        )
+        return CASData(
+            statement_period=StatementPeriod(**{"from": "2021-01-01", "to": "2021-03-31"}),
+            folios=[Folio(folio="123", amc="Test AMC", schemes=[scheme])],
+            investor_info=InvestorInfo(name="A", email="a@b.c", address="x", mobile="1"),
+            cas_type=cas_type,
+            file_type=FileType.CAMS,
+        )
+
+    def _read(self, monkeypatch, cas_type):
+        import casparser.parsers as parsers
+        from casparser.enums import FileType
+
+        data = self._parsed(cas_type)
+        monkeypatch.setattr(
+            parsers, "_open_document", lambda *a, **k: type("D", (), {"close": lambda s: None})()
+        )
+        monkeypatch.setattr(parsers, "detect_file_type", lambda *a, **k: FileType.CAMS)
+        monkeypatch.setattr(parsers, "detect_cas_type", lambda *a, **k: cas_type)
+        import casparser.parsers.cams_detailed as cams_detailed
+        import casparser.parsers.cams_summary as cams_summary
+
+        monkeypatch.setattr(cams_summary, "parse", lambda *a, **k: data)
+        monkeypatch.setattr(cams_detailed, "parse", lambda *a, **k: data)
+        return parsers.read_cas_pdf("ignored.pdf", "pw", output="csv")
+
+    def test_summary_statement_exports_holdings(self, monkeypatch):
+        from casparser.enums import CASFileType
+
+        out = self._read(monkeypatch, CASFileType.SUMMARY)
+        assert "Test Fund - Growth" in out
+        assert out.splitlines()[0].startswith("amc,folio,advisor")
+
+    def test_detailed_statement_exports_transactions(self, monkeypatch):
+        from casparser.enums import CASFileType
+
+        out = self._read(monkeypatch, CASFileType.DETAILED)
+        assert out.splitlines()[0].startswith("amc,folio,pan,scheme")
