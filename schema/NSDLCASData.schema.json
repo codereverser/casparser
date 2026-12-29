@@ -305,6 +305,18 @@
     },
     "MutualFund": {
       "properties": {
+        "amc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Amc"
+        },
         "amfi": {
           "anyOf": [
             {

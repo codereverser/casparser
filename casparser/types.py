@@ -219,6 +219,7 @@ class Bond(BaseModel):
 class MutualFund(BaseModel):
     name: Optional[str] = None
     isin: str
+    amc: Optional[str] = None
     # Depository (NSDL/CDSL) statements identify an MF holding only by
     # ISIN — unlike RTA (CAMS/KFin) `Scheme` rows they carry no AMFI code
     # or scheme type. These are backfilled from the ISIN database after

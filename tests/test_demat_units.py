@@ -12,6 +12,8 @@ import pytest
 import casparser.parsers.cdsl as cdsl_p
 import casparser.parsers.nsdl as nsdl_p
 import casparser.parsers.pageobj as pageobj_p
+from casparser.exceptions import CASParseError
+from casparser.parsers._investor import extract_nsdl_cdsl_investor
 from casparser.parsers.pageobj import (
     SOFT_HYPHEN,
     Atom,
@@ -2121,3 +2123,81 @@ class TestAmcCodeLookupLimits:
         self._db(db, [("Fictiva Liquid Fund - Growth", "INFZ90K01LQ6", "LQ")])
         monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
         assert cdsl_p.resolve_isin_by_amc_code("LQ", "Other House Equity Fund") is None
+
+
+# ------------------------------------------------- older-template investor block
+
+
+def _investor_atom(text: str, y_top: float) -> Atom:
+    return Atom(10.0, 190.0, y_top, y_top - 10.0, text, "Helvetica", stream_seq=0)
+
+
+def _page2(*lines: str) -> list:
+    """Atoms for page 2 (index 1), top line first."""
+    return [[], [_investor_atom(t, 700.0 - 20 * i) for i, t in enumerate(lines)]]
+
+
+class TestCDSLInvestorBlockFallback:
+    """Older CDSL/NSDL templates print no `CAS ID:` marker: depository
+    header lines are followed directly by name + address + `PINCODE:`."""
+
+    def test_older_template_without_marker(self):
+        info = extract_nsdl_cdsl_investor(
+            "unused.pdf",
+            "pw",
+            _atoms=_page2(
+                "Central Depository Services (India) Limited",
+                "Consolidated Account Statement",
+                "Summary of Account Details",
+                "JANE EXAMPLE",
+                "1 Example Street",
+                "Exampletown",
+                "PINCODE: 560001",
+                "DP Name : Example DP",
+            ),
+        )
+        assert info.name == "JANE EXAMPLE"
+        assert info.address == "1 Example Street\nExampletown\nPINCODE: 560001"
+        assert info.email == "" and info.mobile == ""
+
+    def test_marker_path_unchanged(self):
+        info = extract_nsdl_cdsl_investor(
+            "unused.pdf",
+            "pw",
+            _atoms=_page2(
+                "CAS ID: 12345",
+                "JANE EXAMPLE",
+                "1 Example Street",
+                "PINCODE: 110001",
+            ),
+        )
+        assert info.name == "JANE EXAMPLE"
+        assert info.address == "1 Example Street\nPINCODE: 110001"
+
+    def test_header_only_block_raises(self):
+        with pytest.raises(CASParseError):
+            extract_nsdl_cdsl_investor(
+                "unused.pdf",
+                "pw",
+                _atoms=_page2(
+                    "Central Depository Services (India) Limited",
+                    "Consolidated Account Statement",
+                ),
+            )
+
+
+class TestCDSLHoldingNameHelpers:
+    def test_clean_holding_name_replaces_control_chars(self):
+        assert cdsl_p._clean_holding_name("FUND\u0002NAME  WITH   SPACES ") == (
+            "FUND NAME WITH SPACES"
+        )
+
+    @pytest.mark.parametrize("given", [None, "", " \u0002 "])
+    def test_clean_holding_name_blank_is_none(self, given):
+        assert cdsl_p._clean_holding_name(given) is None
+
+    def test_amc_from_name(self):
+        assert cdsl_p._amc_from_name("AXIS MUTUAL FUND#AXIS FUND") == "AXIS MUTUAL FUND"
+        assert cdsl_p._amc_from_name("PLAIN NAME") is None
+        assert cdsl_p._amc_from_name(None) is None
+        assert cdsl_p._amc_from_name("#SCHEME") is None

@@ -178,6 +178,45 @@ def extract_nsdl_cdsl_investor(
         if _PINCODE_RE.match(text):
             break
 
+    if not name and block:
+        # Fallback for older CDSL/NSDL templates where the `CAS ID:` marker is omitted.
+        header_skip = (
+            "central depository",
+            "national securities",
+            "consolidated account",
+            "and investments",
+            "convenient",
+            "secure",
+            "cin :",
+            "wing",
+            "summary of",
+            "account details",
+            "cdsl demat",
+            "nsdl demat",
+            "mf details",
+            "notes",
+            "about cdsl",
+            "investments",
+        )
+        for atom in block:
+            t = atom.text.strip()
+            lt = t.lower()
+            if any(h in lt for h in header_skip):
+                continue
+            if (
+                "total portfolio value" in lt
+                or "dp name" in lt
+                or "holding statement" in lt
+                or "statement of" in lt
+            ):
+                break
+            if not name:
+                name = t
+                continue
+            address_lines.append(t)
+            if _PINCODE_RE.match(t) or lt == "india":
+                break
+
     if not name:
         raise CASParseError(
             "Could not extract investor info from NSDL/CDSL CAS PDF. "
