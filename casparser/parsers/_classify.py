@@ -51,7 +51,8 @@ STP_RE = re.compile(r"\bs\s*t\s*p\b|systematic\s+transfer", re.I)
 # ("Folio No: 12345678901"), CAMS a dot ("Folio No.87654321") — so accept
 # either separator. Used to link a donor's GIFT_OUT to the donee's GIFT_IN
 # across two CAS files.
-GIFT_FOLIO_RE = re.compile(r"Folio\s+No\s*[:.]\s*(\d+)", re.I)
+# Keep the optional sub-account suffix and its spacing, as in FOLIO_LINE_RE.
+GIFT_FOLIO_RE = re.compile(r"Folio\s+No\s*[:.]\s*(\d+(?:\s*/\s*\d+)?)", re.I)
 
 # A row that undoes an earlier one. Units < 0 undo a purchase (a bounced
 # SIP instalment); units > 0 restore units an earlier row removed, such as
