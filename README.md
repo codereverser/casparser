@@ -71,7 +71,8 @@ data = casparser.read_cas_pdf("/path/to/cas/file.pdf", "password")
 # Get data in json format
 json_str = casparser.read_cas_pdf("/path/to/cas/file.pdf", "password", output="json")
 
-# Get transactions data in csv string format
+# Get csv string format (CAMS/KFintech only): transactions for a detailed
+# statement, holdings for a summary statement
 csv_str = casparser.read_cas_pdf("/path/to/cas/file.pdf", "password", output="csv")
 ```
 

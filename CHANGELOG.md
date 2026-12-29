@@ -2,11 +2,19 @@
 
 ## Unreleased
 
+### New
+
+- **NAV and folio in the detailed gains CSV.** `{basename}-gains-detailed.csv`
+  (`CapitalGainsReport.get_gains_csv_data()`) has three more columns at the end:
+  `Purchase NAV`, `Sale NAV` and `Folio`. Existing columns keep their positions.
+  (#109, #177)
+
 ### Fixed
 
 - **`read_cas_pdf(output="csv")` exports holdings for summary statements.** It
   always wrote the transactions CSV, which has no rows for a CAMS/KFintech
   SUMMARY statement. It now returns the summary CSV, as the CLI does.
+  (#178)
 
 ## 1.5.1
 
