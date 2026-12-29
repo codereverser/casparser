@@ -1,3 +1,5 @@
+import csv
+import io
 from datetime import date
 from decimal import Decimal
 
@@ -1055,3 +1057,17 @@ class TestUnitsWithoutPurchase:
         assert report.has_gains() is False
         assert len(report.errors) == 1
         assert "transmitted-out" in report.errors[0][1]
+
+
+class TestDetailedGainsCSV:
+    """Columns of the detailed gains csv. (issue #109)"""
+
+    def test_nav_and_folio_are_the_last_columns(self):
+        buy = _txn(date(2024, 1, 10), "Purchase", "1000", "100", "10", TransactionType.PURCHASE)
+        sell = _txn(date(2024, 8, 10), "Sale", "-1500", "-100", "15", TransactionType.REDEMPTION)
+        report = _cas_with_transactions([buy, sell])
+
+        header, row = csv.reader(io.StringIO(report.get_gains_csv_data()))
+
+        assert header[-4:] == ["STCG", "Purchase NAV", "Sale NAV", "Folio"]
+        assert row[-3:] == ["10", "15", "12345"]
