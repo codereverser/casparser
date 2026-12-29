@@ -29,7 +29,7 @@ from casparser.exceptions import CASParseError
 from casparser.types import CASData, NSDLCASData
 
 from .detect import _open_document, detect_cas_type, detect_file_type
-from .utils import cas2csv, cas2json
+from .utils import cas2csv, cas2csv_summary, cas2json
 
 
 def _sort_transactions(data: CASData) -> CASData:
@@ -211,6 +211,10 @@ def read_cas_pdf(
     if output == "dict":
         return data
     if output == "csv":
+        # SUMMARY statements carry no transactions; export their holdings
+        # the way the CLI does instead of a header-only transactions CSV.
+        if isinstance(data, CASData) and data.cas_type == CASFileType.SUMMARY.value:
+            return cas2csv_summary(data)
         return cas2csv(data)
     return cas2json(data)
 

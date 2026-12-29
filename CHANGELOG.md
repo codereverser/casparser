@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **`read_cas_pdf(output="csv")` exports holdings for summary statements.** It
+  always wrote the transactions CSV, which has no rows for a CAMS/KFintech
+  SUMMARY statement. It now returns the summary CSV, as the CLI does.
+
 ## 1.5.1
 
 ### Fixed
