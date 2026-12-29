@@ -15,6 +15,10 @@
   always wrote the transactions CSV, which has no rows for a CAMS/KFintech
   SUMMARY statement. It now returns the summary CSV, as the CLI does.
   (#178)
+- **Schedule 112A and quarterly gains include equity schemes without a type.**
+  When a scheme's type is not known, it is worked out from its transactions.
+  These two reports ignored that, so equity gains were missing from 112A and
+  listed as debt in the quarterly split.
 
 ## 1.5.1
 

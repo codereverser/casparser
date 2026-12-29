@@ -823,9 +823,7 @@ class CapitalGainsReport:
         fy_transactions = sorted(
             list(
                 filter(
-                    lambda x: (
-                        x.fy == fy and x.fund.type == "EQUITY" and x.gain_type == GainType.LTCG
-                    ),
+                    lambda x: (x.fy == fy and x.type == "EQUITY" and x.gain_type == GainType.LTCG),
                     self.gains,
                 )
             ),
@@ -987,7 +985,7 @@ class CapitalGainsReport:
             if gain.fy != fy:
                 continue
             q = _quarter_index(gain.sale_date)
-            is_equity = gain.fund.type == FundType.EQUITY.name
+            is_equity = gain.type == FundType.EQUITY.name
             if gain.gain_type == GainType.LTCG:
                 if is_equity:
                     buckets["Equity LTCG"][q] += _taxable_112a(gain)
