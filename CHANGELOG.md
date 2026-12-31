@@ -8,6 +8,11 @@
   (`CapitalGainsReport.get_gains_csv_data()`) has three more columns at the end:
   `Purchase NAV`, `Sale NAV` and `Folio`. Existing columns keep their positions.
   (#109, #177)
+- **Holdings CSV for NSDL/CDSL statements.** `read_cas_pdf(output="csv")` and
+  the CLI's `-o file.csv` export one row per holding (`kind`: `equity`,
+  `mutual_fund`, `bond` or `nps`) with its account, ISIN, units, price, value
+  and, when printed, cost and profit/loss. The API used to fail with an
+  `AttributeError`, and the CLI saved JSON in the `.csv` file. (#181, #183)
 
 ### Fixed
 
@@ -15,6 +20,24 @@
   always wrote the transactions CSV, which has no rows for a CAMS/KFintech
   SUMMARY statement. It now returns the summary CSV, as the CLI does.
   (#178)
+- **Schedule 112A and quarterly gains include equity schemes without a type.**
+  When a scheme's type is not known, it is worked out from its transactions.
+  These two reports ignored that, so equity gains were missing from 112A and
+  listed as debt in the quarterly split. Figures change for affected schemes.
+  (#185)
+- **CAMS/KFintech detailed: "Gift" in a scheme name is not a gift.** A switch or
+  purchase whose description names a scheme such as `Children's Gift Fund` was
+  classified as `GIFT_IN` or `GIFT_OUT`, so its gains were missing. (#184)
+- **Gift counterparty folios keep their suffix.** `gift_folio` is now
+  `12124203 / 63` when the statement prints it that way, matching the folio
+  header; it was cut to `12124203`. (#179)
+- **CAMS/KFintech: a hyphen at the end of a line is read as `-`.** It came out
+  as the character U+FFFE in transaction descriptions and scheme names, which
+  XML parsers reject. (#150, #186)
+- **NSDL/CDSL: names that wrap at a hyphen are read correctly.** The hyphen came
+  out as the control character U+0002 followed by a space; `LIMITED-` /
+  `EQUITY SHARES` is now `LIMITED-EQUITY SHARES`. XML parsers reject the control
+  character. (#150)
 
 ## 1.5.1
 

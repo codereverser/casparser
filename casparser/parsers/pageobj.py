@@ -38,6 +38,7 @@ The output is compatible with `text.split("\\u2029")` in
 from __future__ import annotations
 
 import ctypes
+import re
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -96,6 +97,8 @@ def _read_text_obj(obj, tp_handle, buf, fname_buf) -> Tuple[str, str]:
     cc = pdfium_raw.FPDFTextObj_GetText(obj, tp_handle, buf, _TEXT_BUF_SIZE)
     # `cc` is byte length INCLUDING null terminator. Strip the null.
     text = bytes(buf)[: max(0, cc - 2)].decode("utf-16-le", errors="replace")
+    # PDFium reports a printed hyphen at the end of a line as U+0002.
+    text = text.replace("\x02", "-")
     if not text.strip():
         return "", ""
     font = pdfium_raw.FPDFTextObj_GetFont(obj)
@@ -372,6 +375,14 @@ class Block:
     def text(self) -> str:
         """Lossy single-string view (cells joined by `\\t\\t`)."""
         return "\t\t".join(c.text for c in self.cells if c.text)
+
+
+def one_line(*texts: str) -> str:
+    """Cell texts, and the lines in them, as one string. A word that wrapped
+    after its hyphen is joined without a space: "LIMITED-" + "EQUITY" is
+    "LIMITED-EQUITY"."""
+    text = "\n".join(t.strip() for t in texts if t.strip())
+    return re.sub(r"(?<=[^\W_])-\n", "-", text).replace("\n", " ")
 
 
 def _join_column_atoms(atoms_top_down: List[Atom]) -> str:

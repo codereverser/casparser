@@ -7,6 +7,8 @@
 
 from decimal import Decimal
 
+import pytest
+
 from casparser.enums import TransactionType
 from casparser.parsers._classify import (
     extract_gift_folio,
@@ -79,6 +81,23 @@ class TestTransactionType:
             "Creation of units - Segregated portfolio",
             Decimal("1"),
         ) == (TransactionType.SEGREGATION, None)
+
+    def test_gift(self):
+        for description in (
+            "Gifting of units-TO Folio No: 12345678901",
+            "Gifting of units - From Folio No.87654321",
+            "Gift of Units",
+        ):
+            assert get_transaction_type(description, Decimal(100))[0] == TransactionType.GIFT_IN
+            assert get_transaction_type(description, Decimal(-100))[0] == TransactionType.GIFT_OUT
+
+    def test_gift_in_scheme_name(self):
+        for description, units, expected in (
+            ("Switch Out - To HDFC Children's Gift Fund", -100, TransactionType.SWITCH_OUT),
+            ("Switch In - From Children's Gift Fund", 100, TransactionType.SWITCH_IN),
+            ("SIP Purchase - Child Care Gift Plan", 100, TransactionType.PURCHASE_SIP),
+        ):
+            assert get_transaction_type(description, Decimal(units))[0] == expected
 
     def test_unknown_zero_units(self):
         assert get_transaction_type("***Random text***", Decimal("0")) == (
@@ -255,6 +274,10 @@ class TestExtractGiftFolio:
 
     def test_cams_dot(self):
         assert extract_gift_folio("Gifting of units - To Folio No.87654321") == "87654321"
+
+    def test_sub_account_suffix(self):
+        assert extract_gift_folio("Gifting of units-TO Folio No: 12124203 / 63") == "12124203 / 63"
+        assert extract_gift_folio("Gifting of units - From Folio No.87654321/0") == "87654321/0"
 
     def test_incoming(self):
         assert extract_gift_folio("Gifting of units-FROM Folio No: 99887766554") == "99887766554"
@@ -728,3 +751,75 @@ class TestReadCasPdfCsvOutput:
 
         out = self._read(monkeypatch, CASFileType.DETAILED)
         assert out.splitlines()[0].startswith("amc,folio,pan,scheme")
+
+    @pytest.mark.parametrize("issuer", ["NSDL", "CDSL"])
+    def test_demat_statement_exports_holdings(self, monkeypatch, issuer):
+        import casparser.parsers as parsers
+        from casparser.enums import FileType
+        from casparser.parsers import cdsl, nsdl
+
+        data = _demat_statement(issuer)
+        doc = type("D", (), {"close": lambda s: None})()
+        monkeypatch.setattr(parsers, "_open_document", lambda *a, **k: doc)
+        monkeypatch.setattr(parsers, "detect_file_type", lambda *a, **k: FileType[issuer])
+        monkeypatch.setattr(nsdl, "parse_nsdl", lambda *a, **k: data)
+        monkeypatch.setattr(cdsl, "parse_cdsl", lambda *a, **k: data)
+        header, row = parsers.read_cas_pdf("ignored.pdf", "pw", output="csv").splitlines()
+        assert header.startswith("account_type,account_name")
+        assert row.startswith("CDSL,Demo Broker,,,equity,Demo Ltd,INE000A01010")
+
+
+def _demat_statement(issuer):
+    from casparser.types import (
+        DematAccount,
+        Equity,
+        InvestorInfo,
+        NSDLCASData,
+        StatementPeriod,
+    )
+
+    equity = Equity(name="Demo Ltd", isin="INE000A01010", num_shares=10, price=100, value=1000)
+    account = DematAccount(
+        name="Demo Broker",
+        type="CDSL",
+        folios=0,
+        balance=1000,
+        owners=[],
+        equities=[equity],
+        mutual_funds=[],
+    )
+    return NSDLCASData(
+        accounts=[account],
+        statement_period=StatementPeriod(**{"from": "01-Nov-2026", "to": "30-Nov-2026"}),
+        investor_info=InvestorInfo(name="A", email="a@b.c", address="x", mobile="1"),
+        file_type=issuer,
+    )
+
+
+class TestCliDematOutput:
+    """`-o` on an NSDL/CDSL statement saves the format its extension names."""
+
+    @staticmethod
+    def _run(monkeypatch, tmp_path, name, *extra):
+        from click.testing import CliRunner
+
+        import casparser.cli as cli_mod
+
+        data = _demat_statement("CDSL")
+        monkeypatch.setattr(cli_mod, "read_cas_pdf", lambda *a, **k: data)
+        pdf, out = tmp_path / "cas.pdf", tmp_path / name
+        pdf.touch()
+        return CliRunner().invoke(cli_mod.cli, [str(pdf), "-p", "pw", "-o", str(out), *extra]), out
+
+    @pytest.mark.parametrize("extra", [[], ["-s"]])
+    def test_csv_holds_the_holdings(self, monkeypatch, tmp_path, extra):
+        result, out = self._run(monkeypatch, tmp_path, "out.csv", *extra)
+        assert result.exit_code == 0
+        header, row = out.read_text().splitlines()
+        assert header.startswith("account_type,account_name")
+        assert "Demo Ltd" in row
+
+    def test_json_is_saved(self, monkeypatch, tmp_path):
+        result, out = self._run(monkeypatch, tmp_path, "out.json")
+        assert result.exit_code == 0
+        assert out.read_text().startswith('{"accounts":')

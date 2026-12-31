@@ -51,7 +51,7 @@ from casparser.types import (
 from . import pageobj
 from ._investor import extract_nsdl_cdsl_investor
 from ._isin import resolve_isin_by_amc_code
-from .pageobj import Block
+from .pageobj import Block, one_line
 
 # --- patterns ---
 
@@ -72,9 +72,7 @@ FOLIO_TAIL_RE = re.compile(r"\d+/\d+")
 # Folio token when the ISIN cell is omitted: digits (at least 4) or `<digits>/<digits>`.
 MF_FOLIO_RE = re.compile(r"^\d{4,}(?:/\d+)?$")
 # Prefix of a malformed/partial ISIN cell so we don't treat a following folio as missing-ISIN.
-_PARTIAL_ISIN_RE = re.compile(r"^IN[EF9][0-9A-Z\x02\ufffe\u00ad\n]{3,}")
-# pdfium can return U+0002 (page-object API) or U+FFFE (text API) for a line-ending hyphen.
-LINE_END_HYPHEN = "\x02"
+_PARTIAL_ISIN_RE = re.compile(r"^IN[EF9][0-9A-Z\u00ad\n-]{3,}")
 
 # Scheme code -> descriptive entries (scheme_name, scheme_code, folio, isin, ucc).
 SchemeMeta = Dict[str, List[Dict[str, str]]]
@@ -303,13 +301,13 @@ def _build_nps_scheme(cells: list) -> Optional[NPSScheme]:
             split = at
     name_cells = sorted(by_x[:split], key=lambda c: -c.y_top)
     fm_cells = sorted(by_x[split:], key=lambda c: -c.y_top)
-    scheme = " ".join(c.text.replace("\n", " ").strip() for c in name_cells).strip()
+    scheme = one_line(*(c.text for c in name_cells))
     scheme = re.sub(r"\s+", " ", scheme)
     if NPS_SCHEME_MARKER not in scheme.lower():
         return None
     if len(num_cells) < 2:
         return None  # units / nav not present (redacted) — cannot form a holding
-    fund_manager = " ".join(c.text.replace("\n", " ").strip() for c in fm_cells).strip()
+    fund_manager = one_line(*(c.text for c in fm_cells))
     fund_manager = re.sub(r"\s+", " ", fund_manager) or None
     units = _to_decimal(num_cells[0].text)
     nav = _to_decimal(num_cells[1].text)
@@ -474,7 +472,7 @@ def parse_cdsl(
             )
             if sm:
                 pending_scheme = {
-                    "scheme_name": sm.group(1).replace("\n", " ").strip(),
+                    "scheme_name": one_line(sm.group(1)),
                     "scheme_code": sm.group(2).strip(),
                 }
         elif "Folio No :" in txt:
@@ -832,14 +830,7 @@ def _parse_holdings_row(block: Block) -> Optional[Tuple[str, str, Decimal, Decim
             break
     if data_start is None or len(block.cells) - data_start < 3:
         return None
-    name = (
-        " ".join(
-            c.text.replace("\n", " ").strip()
-            for c in block.cells[1:data_start]
-            if c.text.strip() and c.text.strip() not in ("@",)
-        )
-        or None
-    )
+    name = one_line(*(c.text for c in block.cells[1:data_start] if c.text.strip() != "@")) or None
 
     num_shares = _to_decimal(block.cells[data_start].text)
     price = _to_decimal(block.cells[-2].text)
@@ -849,7 +840,7 @@ def _parse_holdings_row(block: Block) -> Optional[Tuple[str, str, Decimal, Decim
 
 def _wrapped_isin(text: str) -> Optional[str]:
     """Recover a wrapped ISIN from a single cell and verify its ISO 6166 check digit."""
-    joined = text.replace(LINE_END_HYPHEN + "\n", "").replace("\ufffe\n", "")
+    joined = text.replace("-\n", "")
     if joined == text or not joined.isascii() or not ISIN_RE.fullmatch(joined):
         return None
     # Letters count as 10-35, then the Luhn check runs over the digits.
@@ -1038,12 +1029,7 @@ def _parse_mf_holdings_row(
         name_end = folio_idx
 
     # Name is whatever precedes the ISIN (or folio when ISIN is omitted), joined.
-    name = (
-        " ".join(
-            c.text.replace("\n", " ").strip() for c in block.cells[:name_end] if c.text.strip()
-        )
-        or None
-    )
+    name = one_line(*(c.text for c in block.cells[:name_end])) or None
 
     # Folio = cell right after ISIN (`<digits>/<digits>` or just digits).
     folio = block.cells[folio_idx].text.strip() or None

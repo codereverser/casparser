@@ -676,6 +676,39 @@ class TestQuarterlyGains:
         b = _report_with_gains(gains).quarterly_gains("FY2025-26")
         assert sum(sum(qs) for qs in b.values()) == Decimal("999.00")
 
+    def test_equity_inferred_from_transactions(self):
+        """A scheme without a known type is equity if STT was paid. It must be
+        reported as equity here too, not only in the gains themselves."""
+
+        def txn(day, description, amount, units, nav, txn_type):
+            return TransactionData(
+                date=day,
+                description=description,
+                amount=Decimal(amount),
+                units=units and Decimal(units),
+                nav=nav and Decimal(nav),
+                balance=None,
+                type=txn_type,
+                dividend_rate=None,
+            )
+
+        sale_date = date(2025, 5, 1)
+        rep = _cas_with_transactions(
+            [
+                txn(date(2022, 1, 1), "Purchase", 1000, 100, 10, TransactionType.PURCHASE),
+                txn(sale_date, "Redemption", -2000, -100, 20, TransactionType.REDEMPTION),
+                txn(sale_date, "STT Paid", 1, None, None, TransactionType.STT_TAX),
+            ],
+            scheme_type="N/A",
+        )
+
+        assert rep.gains[0].type == "EQUITY"
+        rows = rep.generate_112a("FY2025-26")
+        assert [row.balance for row in rows] == [Decimal(1000)]
+        buckets = rep.quarterly_gains("FY2025-26")
+        assert sum(buckets["Equity LTCG"]) == Decimal(1000)
+        assert sum(buckets["Debt LTCG"]) == 0
+
 
 class TestStampDutyInCostOfAcquisition:
     """Purchase-side stamp duty is part of the cost of acquisition.

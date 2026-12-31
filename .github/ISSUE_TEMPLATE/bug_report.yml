@@ -10,8 +10,12 @@ body:
         > [!CAUTION]
         > **A CAS is a sensitive financial document and its password is usually your PAN.**
         > **Never** paste your PAN, password, account numbers, or an unredacted statement here.
-        > If you can attach a sample, redact it first (black out names, PAN, folio numbers,
-        > and amounts) — the parser only needs the *layout* to reproduce most issues.
+        > If you can attach a sample, redact it first (names, PAN, folio numbers, and
+        > amounts) — the parser only needs the *layout* to reproduce most issues.
+        >
+        > **A black box drawn over a PDF usually leaves the text underneath**, where anyone
+        > can copy it. Attach a screenshot with those details covered, or use a tool that
+        > removes the text.
 
   - type: checkboxes
     id: preflight
@@ -100,8 +104,12 @@ body:
     attributes:
       label: Redacted sample (optional)
       description: |
-        If you can, attach a **redacted** CAS PDF (drag-and-drop) that reproduces the issue.
-        A redacted file with the real *layout* but fake/blacked-out values is usually enough.
+        If you can, attach a **redacted** screenshot or CAS PDF (drag-and-drop) that shows
+        the issue. The real *layout* with the values covered or replaced is usually enough;
+        a partial page is fine.
+
+        For a PDF, make sure the text is really gone: open it, select all, copy, and paste
+        it into a text editor. If your details show up, attach a screenshot instead.
     validations:
       required: false
 

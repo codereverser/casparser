@@ -64,6 +64,9 @@ jobs:
         CDSL_CAS_FILE_1: ${{ secrets.CDSL_CAS_FILE_1 }}
         CDSL_CAS_PASSWORD: ${{ secrets.CDSL_CAS_PASSWORD }}
     - name: Upload coverage report to codecov
+      # Without the fixtures (see FIXTURES_OPTIONAL) the e2e tests skip, so
+      # coverage reads ~9 points lower than on main and fails for no reason.
+      if: ${{ !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork || github.event.pull_request.user.login == 'dependabot[bot]')) }}
       uses: codecov/codecov-action@v6
       with:
         files: ./coverage.xml

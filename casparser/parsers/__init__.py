@@ -29,7 +29,7 @@ from casparser.exceptions import CASParseError
 from casparser.types import CASData, NSDLCASData
 
 from .detect import _open_document, detect_cas_type, detect_file_type
-from .utils import cas2csv, cas2csv_summary, cas2json
+from .utils import cas2csv, cas2csv_holdings, cas2csv_summary, cas2json
 
 
 def _sort_transactions(data: CASData) -> CASData:
@@ -110,7 +110,8 @@ def read_cas_pdf(
                      investor's PAN).
     :param output: `"dict"` (default) returns the typed model directly,
                    `"json"` returns its JSON serialisation, `"csv"`
-                   returns a CSV string of transactions or holdings.
+                   returns a CSV string of transactions (DETAILED) or
+                   holdings (SUMMARY and NSDL / CDSL).
     :param sort_transactions: For CAMS / KFin DETAILED statements, sort
                               each scheme's transactions by date and
                               re-compute the running balance. Default
@@ -211,9 +212,11 @@ def read_cas_pdf(
     if output == "dict":
         return data
     if output == "csv":
+        if isinstance(data, NSDLCASData):
+            return cas2csv_holdings(data)
         # SUMMARY statements carry no transactions; export their holdings
         # the way the CLI does instead of a header-only transactions CSV.
-        if isinstance(data, CASData) and data.cas_type == CASFileType.SUMMARY.value:
+        if data.cas_type == CASFileType.SUMMARY.value:
             return cas2csv_summary(data)
         return cas2csv(data)
     return cas2json(data)

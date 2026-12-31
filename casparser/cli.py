@@ -17,7 +17,7 @@ from . import __version__, read_cas_pdf
 from .analysis.gains import QUARTER_LABELS, QUARTERLY_CATEGORIES, CapitalGainsReport
 from .enums import CASFileType, FileType
 from .exceptions import GainsError, IncompleteCASError, ParserException
-from .parsers.utils import cas2csv, cas2csv_summary, cas2json, is_close
+from .parsers.utils import cas2csv, cas2csv_holdings, cas2csv_summary, cas2json, is_close
 from .types import CASData, NSDLCASData
 
 CONTEXT_SETTINGS = dict(help_option_names=["-h", "--help"])
@@ -651,11 +651,11 @@ def cli(output, summary, password, include_all, gains, gains_112a, force_pdfmine
         )
 
     if output_ext in (".csv", ".json"):
-        if output_ext == ".csv" and data.file_type in (
-            FileType.CAMS.value,
-            FileType.KFINTECH.value,
-        ):
-            if summary or data.cas_type == CASFileType.SUMMARY.name:
+        if output_ext == ".csv":
+            if isinstance(data, NSDLCASData):
+                description = "Generating holdings CSV file..."
+                conv_fn = cas2csv_holdings
+            elif summary or data.cas_type == CASFileType.SUMMARY.name:
                 description = "Generating summary CSV file..."
                 conv_fn = cas2csv_summary
             else:

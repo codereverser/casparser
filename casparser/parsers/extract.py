@@ -281,7 +281,11 @@ def _walk_page_atoms(page) -> List[_Atom]:
     oy = ctypes.c_double()
     for ci in range(n_chars):
         ch = tp.get_text_range(ci, 1)
-        if ch in ("\r", "\n", "�"):
+        # PDFium reports a hyphen at the end of a line as U+FFFE. That and C0
+        # controls other than tab are illegal in XML 1.0 (issue #150).
+        if ch == "\ufffe":
+            ch = "-"
+        elif ch in ("\r", "\n", "\ufffd") or (len(ch) == 1 and ord(ch) < 0x20 and ch != "\t"):
             continue
         x0, y0_bbox, x1, y1_bbox = tp.get_charbox(ci)
         if y1_bbox - y0_bbox <= 0 or x1 - x0 <= 0:
