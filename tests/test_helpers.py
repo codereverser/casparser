@@ -258,6 +258,10 @@ class TestExtractGiftFolio:
     def test_cams_dot(self):
         assert extract_gift_folio("Gifting of units - To Folio No.87654321") == "87654321"
 
+    def test_sub_account_suffix(self):
+        assert extract_gift_folio("Gifting of units-TO Folio No: 12124203 / 63") == "12124203 / 63"
+        assert extract_gift_folio("Gifting of units - From Folio No.87654321/0") == "87654321/0"
+
     def test_incoming(self):
         assert extract_gift_folio("Gifting of units-FROM Folio No: 99887766554") == "99887766554"
 
