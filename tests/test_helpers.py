@@ -7,6 +7,8 @@
 
 from decimal import Decimal
 
+import pytest
+
 from casparser.enums import TransactionType
 from casparser.parsers._classify import (
     extract_gift_folio,
@@ -272,6 +274,10 @@ class TestExtractGiftFolio:
 
     def test_cams_dot(self):
         assert extract_gift_folio("Gifting of units - To Folio No.87654321") == "87654321"
+
+    def test_sub_account_suffix(self):
+        assert extract_gift_folio("Gifting of units-TO Folio No: 12124203 / 63") == "12124203 / 63"
+        assert extract_gift_folio("Gifting of units - From Folio No.87654321/0") == "87654321/0"
 
     def test_incoming(self):
         assert extract_gift_folio("Gifting of units-FROM Folio No: 99887766554") == "99887766554"
@@ -745,3 +751,66 @@ class TestReadCasPdfCsvOutput:
 
         out = self._read(monkeypatch, CASFileType.DETAILED)
         assert out.splitlines()[0].startswith("amc,folio,pan,scheme")
+
+    @pytest.mark.parametrize("issuer", ["NSDL", "CDSL"])
+    def test_demat_statement_is_refused(self, monkeypatch, issuer):
+        import casparser.parsers as parsers
+        from casparser.enums import FileType
+
+        closed = []
+        doc = type("D", (), {"close": lambda s: closed.append(True)})()
+        monkeypatch.setattr(parsers, "_open_document", lambda *a, **k: doc)
+        monkeypatch.setattr(parsers, "detect_file_type", lambda *a, **k: FileType[issuer])
+        with pytest.raises(ValueError, match="CSV output is not supported for NSDL / CDSL"):
+            parsers.read_cas_pdf("ignored.pdf", "pw", output="csv")
+        assert closed == [True]
+
+
+class TestCliDematOutput:
+    """`-o` on an NSDL/CDSL statement: JSON is saved, CSV is refused."""
+
+    @staticmethod
+    def _run(monkeypatch, tmp_path, name):
+        from click.testing import CliRunner
+
+        import casparser.cli as cli_mod
+        from casparser.types import (
+            DematAccount,
+            Equity,
+            InvestorInfo,
+            NSDLCASData,
+            StatementPeriod,
+        )
+
+        equity = Equity(name="Demo Ltd", isin="INE000A01010", num_shares=10, price=100, value=1000)
+        account = DematAccount(
+            name="Demo Broker",
+            type="CDSL",
+            folios=0,
+            balance=1000,
+            owners=[],
+            equities=[equity],
+            mutual_funds=[],
+        )
+        data = NSDLCASData(
+            accounts=[account],
+            statement_period=StatementPeriod(**{"from": "01-Nov-2026", "to": "30-Nov-2026"}),
+            investor_info=InvestorInfo(name="A", email="a@b.c", address="x", mobile="1"),
+            file_type="CDSL",
+        )
+        monkeypatch.setattr(cli_mod, "read_cas_pdf", lambda *a, **k: data)
+        pdf, out = tmp_path / "cas.pdf", tmp_path / name
+        pdf.touch()
+        return CliRunner().invoke(cli_mod.cli, [str(pdf), "-p", "pw", "-o", str(out)]), out
+
+    def test_csv_is_refused_after_the_holdings_table(self, monkeypatch, tmp_path):
+        result, out = self._run(monkeypatch, tmp_path, "out.csv")
+        assert result.exit_code == 1
+        assert "Demo Ltd" in result.output
+        assert "CSV output is not supported" in result.output
+        assert not out.exists()
+
+    def test_json_is_saved(self, monkeypatch, tmp_path):
+        result, out = self._run(monkeypatch, tmp_path, "out.json")
+        assert result.exit_code == 0
+        assert out.read_text().startswith('{"accounts":')

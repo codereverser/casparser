@@ -650,11 +650,14 @@ def cli(output, summary, password, include_all, gains, gains_112a, force_pdfmine
             output_filename=None if output_ext in (".csv", ".json") else output,
         )
 
+    if output_ext == ".csv" and isinstance(data, NSDLCASData):
+        console.print(
+            "[bold red]Error![/] - CSV output is not supported for NSDL / CDSL "
+            "statements. Use a .json output file instead."
+        )
+        sys.exit(1)
     if output_ext in (".csv", ".json"):
-        if output_ext == ".csv" and data.file_type in (
-            FileType.CAMS.value,
-            FileType.KFINTECH.value,
-        ):
+        if output_ext == ".csv":
             if summary or data.cas_type == CASFileType.SUMMARY.name:
                 description = "Generating summary CSV file..."
                 conv_fn = cas2csv_summary
