@@ -2215,19 +2215,105 @@ class TestCDSLInvestorBlockFallback:
                 ),
             )
 
-
-class TestCDSLHoldingNameHelpers:
-    def test_clean_holding_name_replaces_control_chars(self):
-        assert cdsl_p._clean_holding_name("FUND\u0002NAME  WITH   SPACES ") == (
-            "FUND NAME WITH SPACES"
+    def test_address_keeps_words_that_also_appear_in_the_header(self):
+        info = extract_nsdl_cdsl_investor(
+            "unused.pdf",
+            "pw",
+            _atoms=_page2(
+                "A Wing, 25th Floor",
+                "Consolidated Account Statement of Investments",
+                "JOHN EWING",
+                "B WING, 2 EXAMPLE STREET",
+                "PINCODE: 400001",
+            ),
         )
+        assert info.name == "JOHN EWING"
+        assert info.address == "B WING, 2 EXAMPLE STREET\nPINCODE: 400001"
 
-    @pytest.mark.parametrize("given", [None, "", " \u0002 "])
-    def test_clean_holding_name_blank_is_none(self, given):
-        assert cdsl_p._clean_holding_name(given) is None
 
-    def test_amc_from_name(self):
-        assert cdsl_p._amc_from_name("AXIS MUTUAL FUND#AXIS FUND") == "AXIS MUTUAL FUND"
-        assert cdsl_p._amc_from_name("PLAIN NAME") is None
-        assert cdsl_p._amc_from_name(None) is None
-        assert cdsl_p._amc_from_name("#SCHEME") is None
+class TestCDSLWithoutRoster:
+    """Older CDSL templates have no page-2 account summary (#180)."""
+
+    SECTION = [
+        (2, (20, "DP Name : FICTIVA BROKING LTD BO ID : 1200000000000001")),
+        (2, (20, "HOLDING STATEMENT AS ON 31-03-2017")),
+        (
+            2,
+            (20, "INE000A01010"),
+            (90, "FICTIVA LTD"),
+            *[(200 + 40 * i, "0.000") for i in range(9)],
+        ),
+    ]
+
+    @staticmethod
+    def _parse(monkeypatch, *rows):
+        blocks = [
+            Block(page, [Cell(x, x + 40, 500, 490, text, []) for x, text in cells])
+            for page, *cells in rows
+        ]
+        monkeypatch.setattr(cdsl_p.pageobj, "extract_atoms", lambda *a, **k: [])
+        monkeypatch.setattr(cdsl_p.pageobj, "blocks_from_atoms", lambda atoms: blocks)
+        monkeypatch.setattr(
+            cdsl_p,
+            "extract_nsdl_cdsl_investor",
+            lambda *a, **k: InvestorInfo(name="Test", email="", address="", mobile=""),
+        )
+        monkeypatch.setattr(
+            cdsl_p,
+            "_parse_holdings_row",
+            lambda b: (
+                ("INE000A01010", "FICTIVA LTD", Decimal(10), Decimal(100), Decimal("1000.00"))
+                if b.cells[0].text == "INE000A01010"
+                else None
+            ),
+        )
+        return cdsl_p.parse_cdsl("unused.pdf", "")
+
+    FUND = (
+        3,
+        (20, "FF1 - Fictiva Flexi Cap Fund - Direct Plan - Growth"),
+        (112, "INF000K01AB8"),
+        (167, "1234567890"),
+        (219, "DIRECT"),
+        (269, "100.000"),
+        (299, "25.0000"),
+        (348, "2,000.00"),
+        (398, "2,500.00"),
+    )
+
+    def test_accounts_are_created_from_their_sections(self, monkeypatch):
+        data = self._parse(
+            monkeypatch,
+            (2, (20, "PRIYA EXAMPLE (PAN:ABCDE1234F)")),
+            *self.SECTION,
+            (3, (20, "MUTUAL FUND UNITS HELD AS ON 31-03-2017")),
+            self.FUND,
+        )
+        demat, funds = data.accounts
+        assert (demat.type, demat.name) == ("CDSL Demat Account", "FICTIVA BROKING LTD")
+        assert (demat.dp_id, demat.client_id) == ("12000000", "00000001")
+        assert (demat.folios, demat.balance) == (1, Decimal("1000.00"))
+        assert [e.isin for e in demat.equities] == ["INE000A01010"]
+        assert (funds.type, funds.folios, funds.balance) == (
+            "Mutual Fund Folios",
+            1,
+            Decimal("2500.00"),
+        )
+        # A fund's folio is its own, never the demat client ID.
+        assert [m.folio for m in funds.mutual_funds] == ["1234567890"]
+        # Balances added up from the holdings can't confirm them.
+        (warning,) = data.parse_warnings
+        assert "No account summary was found" in warning
+
+    def test_a_section_missing_from_the_roster_is_still_skipped(self, monkeypatch):
+        summary = (
+            2,
+            (20, "CDSL Demat Account"),
+            (120, "OTHER BROKING\nDP Id:12000000 Client Id:00000009"),
+            (300, "0"),
+            (400, "0.00"),
+        )
+        section = [(3, *cells) for _, *cells in self.SECTION]
+        data = self._parse(monkeypatch, summary, *section)
+        assert [(a.client_id, a.equities) for a in data.accounts] == [("00000009", [])]
+        assert data.parse_warnings == []

@@ -38,6 +38,17 @@ _MOBILE_RE = re.compile(r"Mobile\s*:\s*([+\d]+)", re.I)
 _PHONE_RE = re.compile(r"^\s*Phone\s+Off\s*:", re.I)
 _PINCODE_RE = re.compile(r"^\s*(?:Pin\s*code|PINCODE)\s*:\s*\d+", re.I)
 _ID_MARKER_RE = re.compile(r"^\s*(?:CAS|NSDL)\s*ID\s*:", re.I)
+# Older NSDL / CDSL templates: lines printed above the investor's name, and the
+# first line of whatever follows the investor block.
+_OLD_HEADER_RE = re.compile(
+    r"central depository|national securities|consolidated account|investments|convenient"
+    r"|secure|summary of|account details|(?:cdsl|nsdl) demat|mf details|about cdsl|cin\s*:"
+    r"|\b(?:wing|notes)\b",
+    re.I,
+)
+_OLD_BLOCK_END_RE = re.compile(
+    r"total portfolio value|dp name|holding statement|statement of", re.I
+)
 
 
 def _left_column_atoms(atoms: List[Atom]) -> List[Atom]:
@@ -178,43 +189,20 @@ def extract_nsdl_cdsl_investor(
         if _PINCODE_RE.match(text):
             break
 
-    if not name and block:
-        # Fallback for older CDSL/NSDL templates where the `CAS ID:` marker is omitted.
-        header_skip = (
-            "central depository",
-            "national securities",
-            "consolidated account",
-            "and investments",
-            "convenient",
-            "secure",
-            "cin :",
-            "wing",
-            "summary of",
-            "account details",
-            "cdsl demat",
-            "nsdl demat",
-            "mf details",
-            "notes",
-            "about cdsl",
-            "investments",
-        )
+    if not seen_marker:
+        # Older templates print no marker (#180): depository header lines, then
+        # the name and address.
         for atom in block:
-            t = atom.text.strip()
-            lt = t.lower()
-            if any(h in lt for h in header_skip):
+            text = atom.text.strip()
+            if not name and _OLD_HEADER_RE.search(text):
                 continue
-            if (
-                "total portfolio value" in lt
-                or "dp name" in lt
-                or "holding statement" in lt
-                or "statement of" in lt
-            ):
+            if _OLD_BLOCK_END_RE.search(text):
                 break
             if not name:
-                name = t
+                name = text
                 continue
-            address_lines.append(t)
-            if _PINCODE_RE.match(t) or lt == "india":
+            address_lines.append(text)
+            if _PINCODE_RE.match(text) or text.lower() == "india":
                 break
 
     if not name:

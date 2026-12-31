@@ -446,10 +446,15 @@ def parse_cdsl(
                 ordered_accounts.append(mf_folios_account)
             continue
 
+    # Older templates (seen from 2017) have no page-2 summary: the account
+    # sections start on page 2, and accounts are created as they appear (#180).
+    no_roster = not ordered_accounts
+    first_page = 2 if no_roster else 3
+
     # Phase 2: scheme-code → (ISIN, UCC, folio, name) map from the
     # descriptive MF blocks that follow the roster page. Their page
     # span depends on how many MF folios the investor holds; we
-    # bound-scan from page 3 up to the start of the per-account
+    # bound-scan from there up to the start of the per-account
     # transaction section (detected via the `BO ID :` / `DPID :`
     # marker), and only consume blocks that match the descriptive
     # template (Scheme Name + Scheme Code + ISIN + UCC).
@@ -459,7 +464,7 @@ def parse_cdsl(
     scheme_meta: SchemeMeta = {}
     pending_scheme: Dict[str, str] = {}
     for b in blocks:
-        if b.page < 3:
+        if b.page < first_page:
             continue
         if SECTION_BOID_RE.search(b.text()):
             break
@@ -493,16 +498,34 @@ def parse_cdsl(
 
     inferred_isin_notes: List[str] = []
 
+    def section_account(type_word, broker, dp_id, client_id) -> Optional[DematAccount]:
+        """The account a section header names. One missing from the roster is
+        skipped, unless the statement has no roster at all."""
+        key = _account_key(type_word, dp_id, client_id)
+        if no_roster and key not in accounts_by_key:
+            accounts_by_key[key] = DematAccount(
+                name=one_line(broker),
+                type=f"{type_word} Demat Account",
+                dp_id=dp_id,
+                client_id=client_id,
+                folios=0,
+                balance=Decimal(0),
+                owners=list(pending_owners),
+                equities=[],
+                mutual_funds=[],
+            )
+            ordered_accounts.append(accounts_by_key[key])
+        return accounts_by_key.get(key)
+
     # Phase 3: walk all post-cover pages for holdings tables.
-    # For modern statements with a page-2 roster, we skip pages 1-2.
-    # For older statements without a page-2 roster, we start from page 2.
+    # With a roster we skip pages 1-2 (cover + roster) because its lines
+    # contain CDSL/NSDL identifiers that would otherwise look like
+    # section headers; the dispatch logic below handles the rest.
     cur_account: Optional[DematAccount] = None
     cur_mode: Optional[str] = None  # 'equities' | 'mf_holdings'
-    cur_amc: Optional[str] = None
-    start_page = 3 if ordered_accounts else 2
 
     for b in blocks:
-        if b.page < start_page:
+        if b.page < first_page:
             continue
         txt = b.text()
         ltxt = txt.lower()
@@ -515,22 +538,7 @@ def parse_cdsl(
             bo_id = m.group(2)
             type_word, dp_id, client_id = _split_bo_id(bo_id)
             if type_word:
-                ac_key = _account_key(type_word, dp_id, client_id)
-                cur_account = accounts_by_key.get(ac_key)
-                if cur_account is None:
-                    cur_account = DematAccount(
-                        name=broker,
-                        type=f"{type_word} Demat Account",
-                        dp_id=dp_id,
-                        client_id=client_id,
-                        folios=0,
-                        balance=Decimal("0"),
-                        owners=pending_owners.copy() if pending_owners else [],
-                        equities=[],
-                        mutual_funds=[],
-                    )
-                    accounts_by_key[ac_key] = cur_account
-                    ordered_accounts.append(cur_account)
+                cur_account = section_account(type_word, broker, dp_id, client_id)
                 cur_mode = None
                 continue
 
@@ -541,22 +549,7 @@ def parse_cdsl(
             if "NSDL" in txt.upper() and "CDSL" not in txt.upper():
                 type_word = "NSDL"
             broker, dp_id, client_id = m.groups()
-            ac_key = _account_key(type_word, dp_id.strip(), client_id.strip())
-            cur_account = accounts_by_key.get(ac_key)
-            if cur_account is None:
-                cur_account = DematAccount(
-                    name=broker.strip(),
-                    type=f"{type_word} Demat Account",
-                    dp_id=dp_id.strip(),
-                    client_id=client_id.strip(),
-                    folios=0,
-                    balance=Decimal("0"),
-                    owners=pending_owners.copy() if pending_owners else [],
-                    equities=[],
-                    mutual_funds=[],
-                )
-                accounts_by_key[ac_key] = cur_account
-                ordered_accounts.append(cur_account)
+            cur_account = section_account(type_word, broker, dp_id.strip(), client_id.strip())
             cur_mode = None
             continue
 
@@ -571,15 +564,13 @@ def parse_cdsl(
             cur_mode = "equities"
             continue
         if "mutual fund units held as on" in ltxt:
-            if mf_folios_account is None:
+            if no_roster and mf_folios_account is None:
                 mf_folios_account = DematAccount(
                     name="Mutual Fund Folios",
                     type="Mutual Fund Folios",
-                    dp_id="",
-                    client_id="",
                     folios=0,
-                    balance=Decimal("0"),
-                    owners=[],
+                    balance=Decimal(0),
+                    owners=list(pending_owners),
                     equities=[],
                     mutual_funds=[],
                 )
@@ -601,9 +592,6 @@ def parse_cdsl(
                 pass
             else:
                 isin, name, num_shares, price, value = row
-                cleaned_name = _clean_holding_name(name)
-                amc = _amc_from_name(cleaned_name)
-
                 # CDSL Demat statements list ETFs (ISIN starting with
                 # INF) in the same holdings table as equities, but
                 # they're semantically mutual-fund units. Route them
@@ -612,19 +600,17 @@ def parse_cdsl(
                 if INF_ISIN_RE.match(isin):
                     cur_account.mutual_funds.append(
                         MutualFund(
-                            name=cleaned_name,
+                            name=name,
                             isin=isin,
                             balance=num_shares,
                             nav=price,
                             value=value,
-                            amc=amc or cur_amc,
-                            folio=cur_account.client_id or None,
                         )
                     )
                 else:
                     cur_account.equities.append(
                         Equity(
-                            name=cleaned_name,
+                            name=name,
                             isin=isin,
                             num_shares=num_shares,
                             price=price,
@@ -632,27 +618,9 @@ def parse_cdsl(
                         )
                     )
         elif cur_mode == "mf_holdings":
-            if len(b.cells) <= 2 and re.search(
-                r"^[A-Za-z0-9 &.-]+\s+Mutual\s+Fund$", txt.strip(), re.I
-            ):
-                cur_amc = re.sub(r"\s+", " ", txt.strip()).strip()
-                continue
             mf = _parse_mf_holdings_row(b, scheme_meta, inferred_isin_notes)
             if mf:
-                mf.name = _clean_holding_name(mf.name)
-                if not mf.amc:
-                    mf.amc = _amc_from_name(mf.name) or cur_amc
-                if not mf.folio and cur_account and cur_account.client_id:
-                    mf.folio = cur_account.client_id
                 cur_account.mutual_funds.append(mf)
-
-    for acct in ordered_accounts:
-        if acct.balance == Decimal("0"):
-            acct.balance = sum((e.value for e in acct.equities), Decimal("0")) + sum(
-                (m.value for m in acct.mutual_funds), Decimal("0")
-            )
-        if acct.folios == 0:
-            acct.folios = len(acct.equities) + len(acct.mutual_funds)
 
     parse_warnings: List[str] = list(inferred_isin_notes)
     for ac in ordered_accounts:
@@ -661,11 +629,20 @@ def parse_cdsl(
             + sum((m.value for m in ac.mutual_funds), Decimal(0))
             + sum((b.value for b in ac.bonds), Decimal(0))
         )
+        if no_roster:
+            ac.folios = len(ac.equities) + len(ac.mutual_funds) + len(ac.bonds)
+            ac.balance = holdings_sum
         if abs(holdings_sum - ac.balance) > Decimal("0.01"):
             parse_warnings.append(
                 f"{ac.type} ({ac.name}): parsed holdings value {holdings_sum} "
                 f"does not match statement balance {ac.balance}"
             )
+
+    if no_roster and ordered_accounts:
+        parse_warnings.append(
+            "No account summary was found on page 2: account balances were added up "
+            "from the parsed holdings, so a missing holding can't be detected"
+        )
 
     return NSDLCASData(
         statement_period=period,
@@ -876,22 +853,6 @@ def _find_mf_folio_without_isin(
                 return None
         if MF_FOLIO_RE.fullmatch(s) or s in known_folios:
             return i
-    return None
-
-
-def _clean_holding_name(name: Optional[str]) -> Optional[str]:
-    """Replace control characters (e.g. U+0002 soft-wrap artefacts) with
-    spaces and collapse whitespace; `None`/blank stays `None`."""
-    if not name:
-        return None
-    cleaned = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f]", " ", name)).strip()
-    return cleaned or None
-
-
-def _amc_from_name(name: Optional[str]) -> Optional[str]:
-    """AMC prefix of a demat holding name shaped `<AMC>#<SCHEME>`, else None."""
-    if name and "#" in name:
-        return name.split("#", 1)[0].strip() or None
     return None
 
 
