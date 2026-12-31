@@ -344,7 +344,8 @@ casparser /path/to/cas.pdf -p password -g -o pdf_parsed.csv
 1. `json` - complete parsed data is exported in json format (including investor info)
 2. `csv` - Summary info is exported in csv format if the input file is a summary statement or if
    a summary flag (`-s/--summary`) is passed as argument to the CLI. Otherwise, full
-   transaction history is included in the export.
+   transaction history is included in the export. Not supported for NSDL/CDSL statements;
+   use `json` for those.
    If `-g` flag is present, two additional files '{basename}-gains-summary.csv',
    '{basename}-gains-detailed.csv' are created with the capital-gains data. If the
    statement contains inter-folio gift transfers, a '{basename}-gifts.csv' is also
