@@ -753,62 +753,71 @@ class TestReadCasPdfCsvOutput:
         assert out.splitlines()[0].startswith("amc,folio,pan,scheme")
 
     @pytest.mark.parametrize("issuer", ["NSDL", "CDSL"])
-    def test_demat_statement_is_refused(self, monkeypatch, issuer):
+    def test_demat_statement_exports_holdings(self, monkeypatch, issuer):
         import casparser.parsers as parsers
         from casparser.enums import FileType
+        from casparser.parsers import cdsl, nsdl
 
-        closed = []
-        doc = type("D", (), {"close": lambda s: closed.append(True)})()
+        data = _demat_statement(issuer)
+        doc = type("D", (), {"close": lambda s: None})()
         monkeypatch.setattr(parsers, "_open_document", lambda *a, **k: doc)
         monkeypatch.setattr(parsers, "detect_file_type", lambda *a, **k: FileType[issuer])
-        with pytest.raises(ValueError, match="CSV output is not supported for NSDL / CDSL"):
-            parsers.read_cas_pdf("ignored.pdf", "pw", output="csv")
-        assert closed == [True]
+        monkeypatch.setattr(nsdl, "parse_nsdl", lambda *a, **k: data)
+        monkeypatch.setattr(cdsl, "parse_cdsl", lambda *a, **k: data)
+        header, row = parsers.read_cas_pdf("ignored.pdf", "pw", output="csv").splitlines()
+        assert header.startswith("account_type,account_name")
+        assert row.startswith("CDSL,Demo Broker,,,equity,Demo Ltd,INE000A01010")
+
+
+def _demat_statement(issuer):
+    from casparser.types import (
+        DematAccount,
+        Equity,
+        InvestorInfo,
+        NSDLCASData,
+        StatementPeriod,
+    )
+
+    equity = Equity(name="Demo Ltd", isin="INE000A01010", num_shares=10, price=100, value=1000)
+    account = DematAccount(
+        name="Demo Broker",
+        type="CDSL",
+        folios=0,
+        balance=1000,
+        owners=[],
+        equities=[equity],
+        mutual_funds=[],
+    )
+    return NSDLCASData(
+        accounts=[account],
+        statement_period=StatementPeriod(**{"from": "01-Nov-2026", "to": "30-Nov-2026"}),
+        investor_info=InvestorInfo(name="A", email="a@b.c", address="x", mobile="1"),
+        file_type=issuer,
+    )
 
 
 class TestCliDematOutput:
-    """`-o` on an NSDL/CDSL statement: JSON is saved, CSV is refused."""
+    """`-o` on an NSDL/CDSL statement saves the format its extension names."""
 
     @staticmethod
-    def _run(monkeypatch, tmp_path, name):
+    def _run(monkeypatch, tmp_path, name, *extra):
         from click.testing import CliRunner
 
         import casparser.cli as cli_mod
-        from casparser.types import (
-            DematAccount,
-            Equity,
-            InvestorInfo,
-            NSDLCASData,
-            StatementPeriod,
-        )
 
-        equity = Equity(name="Demo Ltd", isin="INE000A01010", num_shares=10, price=100, value=1000)
-        account = DematAccount(
-            name="Demo Broker",
-            type="CDSL",
-            folios=0,
-            balance=1000,
-            owners=[],
-            equities=[equity],
-            mutual_funds=[],
-        )
-        data = NSDLCASData(
-            accounts=[account],
-            statement_period=StatementPeriod(**{"from": "01-Nov-2026", "to": "30-Nov-2026"}),
-            investor_info=InvestorInfo(name="A", email="a@b.c", address="x", mobile="1"),
-            file_type="CDSL",
-        )
+        data = _demat_statement("CDSL")
         monkeypatch.setattr(cli_mod, "read_cas_pdf", lambda *a, **k: data)
         pdf, out = tmp_path / "cas.pdf", tmp_path / name
         pdf.touch()
-        return CliRunner().invoke(cli_mod.cli, [str(pdf), "-p", "pw", "-o", str(out)]), out
+        return CliRunner().invoke(cli_mod.cli, [str(pdf), "-p", "pw", "-o", str(out), *extra]), out
 
-    def test_csv_is_refused_after_the_holdings_table(self, monkeypatch, tmp_path):
-        result, out = self._run(monkeypatch, tmp_path, "out.csv")
-        assert result.exit_code == 1
-        assert "Demo Ltd" in result.output
-        assert "CSV output is not supported" in result.output
-        assert not out.exists()
+    @pytest.mark.parametrize("extra", [[], ["-s"]])
+    def test_csv_holds_the_holdings(self, monkeypatch, tmp_path, extra):
+        result, out = self._run(monkeypatch, tmp_path, "out.csv", *extra)
+        assert result.exit_code == 0
+        header, row = out.read_text().splitlines()
+        assert header.startswith("account_type,account_name")
+        assert "Demo Ltd" in row
 
     def test_json_is_saved(self, monkeypatch, tmp_path):
         result, out = self._run(monkeypatch, tmp_path, "out.json")

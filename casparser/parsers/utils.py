@@ -21,7 +21,7 @@ def cas2json(data: Union[CASData, NSDLCASData]) -> str:
     return data.model_dump_json(by_alias=True)
 
 
-def cas2csv_summary(data: Union[CASData, NSDLCASData]) -> str:
+def cas2csv_summary(data: CASData) -> str:
     with io.StringIO() as csv_fp:
         header = [
             "amc",
@@ -40,71 +40,33 @@ def cas2csv_summary(data: Union[CASData, NSDLCASData]) -> str:
         ]
         writer = csv.DictWriter(csv_fp, fieldnames=header)
         writer.writeheader()
-        if isinstance(data, CASData) and data.folios is not None:
-            current_amc = None
-            for folio in data.folios:
-                if current_amc != folio.amc:
-                    current_amc = folio.amc
-                for scheme in folio.schemes:
-                    row = {
-                        "amc": (current_amc or "").replace("\n", " "),
-                        "folio": folio.folio,
-                        "advisor": scheme.advisor,
-                        "registrar": scheme.rta,
-                        "pan": folio.PAN,
-                        "scheme": scheme.scheme.replace("\n", " "),
-                        "isin": scheme.isin,
-                        "amfi": scheme.amfi,
-                        "open": scheme.open,
-                        "close": scheme.close,
-                        "value": scheme.valuation.value,
-                        "date": scheme.valuation.date,
-                        "transactions": len(scheme.transactions),
-                    }
-                    writer.writerow(row)
-        elif isinstance(data, NSDLCASData):
-            date_to = data.statement_period.to if data.statement_period else ""
-            for account in data.accounts or []:
-                for mf in account.mutual_funds:
-                    row = {
-                        "amc": getattr(mf, "amc", None) or account.name,
-                        "folio": mf.folio or account.client_id or "",
-                        "advisor": "N/A",
-                        "registrar": "N/A",
-                        "pan": "",
-                        "scheme": (mf.name or "").replace("\n", " "),
-                        "isin": mf.isin,
-                        "amfi": mf.amfi or "",
-                        "open": "0.00",
-                        "close": mf.balance,
-                        "value": mf.value,
-                        "date": date_to,
-                        "transactions": 0,
-                    }
-                    writer.writerow(row)
-                for eq in account.equities:
-                    row = {
-                        "amc": account.name,
-                        "folio": account.client_id or "",
-                        "advisor": "N/A",
-                        "registrar": "N/A",
-                        "pan": "",
-                        "scheme": (eq.name or "").replace("\n", " "),
-                        "isin": eq.isin,
-                        "amfi": "",
-                        "open": "0.00",
-                        "close": eq.num_shares,
-                        "value": eq.value,
-                        "date": date_to,
-                        "transactions": 0,
-                    }
-                    writer.writerow(row)
+        current_amc = None
+        for folio in data.folios:
+            if current_amc != folio.amc:
+                current_amc = folio.amc
+            for scheme in folio.schemes:
+                row = {
+                    "amc": current_amc.replace("\n", " "),
+                    "folio": folio.folio,
+                    "advisor": scheme.advisor,
+                    "registrar": scheme.rta,
+                    "pan": folio.PAN,
+                    "scheme": scheme.scheme.replace("\n", " "),
+                    "isin": scheme.isin,
+                    "amfi": scheme.amfi,
+                    "open": scheme.open,
+                    "close": scheme.close,
+                    "value": scheme.valuation.value,
+                    "date": scheme.valuation.date,
+                    "transactions": len(scheme.transactions),
+                }
+                writer.writerow(row)
         csv_fp.seek(0)
         csv_data = csv_fp.read()
         return csv_data
 
 
-def cas2csv(data: Union[CASData, NSDLCASData]) -> str:
+def cas2csv(data: CASData) -> str:
     with io.StringIO() as csv_fp:
         header = [
             "amc",
@@ -125,72 +87,127 @@ def cas2csv(data: Union[CASData, NSDLCASData]) -> str:
         ]
         writer = csv.DictWriter(csv_fp, fieldnames=header)
         writer.writeheader()
-        if isinstance(data, CASData) and data.folios is not None:
-            current_amc = None
-            for folio in data.folios:
-                if current_amc != folio.amc:
-                    current_amc = folio.amc
-                for scheme in folio.schemes:
-                    for transaction in scheme.transactions:
-                        row = {
-                            "amc": (current_amc or "").replace("\n", " "),
-                            "folio": folio.folio,
-                            "pan": folio.PAN,
-                            "scheme": scheme.scheme.replace("\n", " "),
-                            "advisor": scheme.advisor,
-                            "isin": scheme.isin,
-                            "amfi": scheme.amfi,
-                            "date": transaction.date,
-                            "description": transaction.description.replace("\n", " "),
-                            "amount": transaction.amount,
-                            "units": transaction.units,
-                            "nav": transaction.nav,
-                            "balance": transaction.balance,
-                            "type": transaction.type,
-                            "dividend": transaction.dividend_rate,
-                        }
-                        writer.writerow(row)
-        elif isinstance(data, NSDLCASData):
-            date_to = data.statement_period.to if data.statement_period else ""
-            for account in data.accounts or []:
-                for mf in account.mutual_funds:
+        current_amc = None
+        for folio in data.folios:
+            if current_amc != folio.amc:
+                current_amc = folio.amc
+            for scheme in folio.schemes:
+                for transaction in scheme.transactions:
                     row = {
-                        "amc": getattr(mf, "amc", None) or account.name,
-                        "folio": mf.folio or account.client_id or "",
-                        "pan": "",
-                        "scheme": (mf.name or "").replace("\n", " "),
-                        "advisor": "N/A",
-                        "isin": mf.isin,
-                        "amfi": mf.amfi or "",
-                        "date": date_to,
-                        "description": "Closing Balance",
-                        "amount": mf.value,
-                        "units": mf.balance,
-                        "nav": mf.nav,
-                        "balance": mf.balance,
-                        "type": "BALANCE",
-                        "dividend": "",
-                    }
-                    writer.writerow(row)
-                for eq in account.equities:
-                    row = {
-                        "amc": account.name,
-                        "folio": account.client_id or "",
-                        "pan": "",
-                        "scheme": (eq.name or "").replace("\n", " "),
-                        "advisor": "N/A",
-                        "isin": eq.isin,
-                        "amfi": "",
-                        "date": date_to,
-                        "description": "Closing Balance",
-                        "amount": eq.value,
-                        "units": eq.num_shares,
-                        "nav": eq.price,
-                        "balance": eq.num_shares,
-                        "type": "BALANCE",
-                        "dividend": "",
+                        "amc": current_amc.replace("\n", " "),
+                        "folio": folio.folio,
+                        "pan": folio.PAN,
+                        "scheme": scheme.scheme.replace("\n", " "),
+                        "advisor": scheme.advisor,
+                        "isin": scheme.isin,
+                        "amfi": scheme.amfi,
+                        "date": transaction.date,
+                        "description": transaction.description.replace("\n", " "),
+                        "amount": transaction.amount,
+                        "units": transaction.units,
+                        "nav": transaction.nav,
+                        "balance": transaction.balance,
+                        "type": transaction.type,
+                        "dividend": transaction.dividend_rate,
                     }
                     writer.writerow(row)
         csv_fp.seek(0)
         csv_data = csv_fp.read()
         return csv_data
+
+
+def cas2csv_holdings(data: NSDLCASData) -> str:
+    """Holdings of an NSDL / CDSL statement, one row per holding.
+
+    A column is empty when the statement doesn't print the value (or it
+    doesn't apply), rather than filled with something derived."""
+    header = [
+        "account_type",
+        "account_name",
+        "dp_id",
+        "client_id",
+        "kind",
+        "name",
+        "isin",
+        "amfi",
+        "folio",
+        "units",
+        "price",
+        "value",
+        "cost",
+        "pnl",
+        "date",
+    ]
+    with io.StringIO() as csv_fp:
+        writer = csv.DictWriter(csv_fp, fieldnames=header, restval="")
+        writer.writeheader()
+
+        def write(common: dict, kind: str, name: str, **values):
+            writer.writerow(
+                {
+                    **common,
+                    "kind": kind,
+                    "name": (name or "").replace("\n", " "),
+                    "date": data.statement_period.to,
+                    **values,
+                }
+            )
+
+        for account in data.accounts:
+            common = {
+                "account_type": account.type,
+                "account_name": account.name.replace("\n", " "),
+                "dp_id": account.dp_id,
+                "client_id": account.client_id,
+            }
+            for equity in account.equities:
+                write(
+                    common,
+                    "equity",
+                    equity.name,
+                    isin=equity.isin,
+                    units=equity.num_shares,
+                    price=equity.price,
+                    value=equity.value,
+                )
+            for fund in account.mutual_funds:
+                write(
+                    common,
+                    "mutual_fund",
+                    fund.name,
+                    isin=fund.isin,
+                    amfi=fund.amfi,
+                    folio=fund.folio,
+                    units=fund.balance,
+                    price=fund.nav,
+                    value=fund.value,
+                    cost=fund.total_cost,
+                    pnl=fund.pnl,
+                )
+            for bond in account.bonds:
+                # Some layouts print only a face value, which isn't a price.
+                write(
+                    common,
+                    "bond",
+                    bond.name,
+                    isin=bond.isin,
+                    units=bond.num_bonds,
+                    price=bond.market_price,
+                    value=bond.value,
+                )
+        if data.nps is not None:
+            common = {
+                "account_type": "NPS",
+                "account_name": data.nps.nps_sp,
+                "client_id": data.nps.pran,
+            }
+            for scheme in data.nps.schemes:
+                write(
+                    common,
+                    "nps",
+                    scheme.scheme,
+                    units=scheme.units,
+                    price=scheme.nav,
+                    value=scheme.value,
+                )
+        return csv_fp.getvalue()
