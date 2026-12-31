@@ -8,6 +8,11 @@
   (`CapitalGainsReport.get_gains_csv_data()`) has three more columns at the end:
   `Purchase NAV`, `Sale NAV` and `Folio`. Existing columns keep their positions.
   (#109, #177)
+- **Holdings CSV for NSDL/CDSL statements.** `read_cas_pdf(output="csv")` and
+  the CLI's `-o file.csv` export one row per holding (`kind`: `equity`,
+  `mutual_fund`, `bond` or `nps`) with its account, ISIN, units, price, value
+  and, when printed, cost and profit/loss. The API used to fail with an
+  `AttributeError`, and the CLI saved JSON in the `.csv` file. (#181, #183)
 
 ### Fixed
 
@@ -29,10 +34,6 @@
 - **CAMS/KFintech: a hyphen at the end of a line is read as `-`.** It came out
   as the character U+FFFE in transaction descriptions and scheme names, which
   XML parsers reject. (#150, #186)
-- **CSV output for NSDL/CDSL statements is refused clearly.** It isn't
-  supported, but `read_cas_pdf(output="csv")` failed with an `AttributeError`
-  and the CLI saved JSON into the `.csv` file. The API now raises `ValueError`,
-  and the CLI prints an error, writes no file and exits with status 1.
 
 ## 1.5.1
 

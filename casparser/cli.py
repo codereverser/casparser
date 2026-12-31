@@ -17,7 +17,7 @@ from . import __version__, read_cas_pdf
 from .analysis.gains import QUARTER_LABELS, QUARTERLY_CATEGORIES, CapitalGainsReport
 from .enums import CASFileType, FileType
 from .exceptions import GainsError, IncompleteCASError, ParserException
-from .parsers.utils import cas2csv, cas2csv_summary, cas2json, is_close
+from .parsers.utils import cas2csv, cas2csv_holdings, cas2csv_summary, cas2json, is_close
 from .types import CASData, NSDLCASData
 
 CONTEXT_SETTINGS = dict(help_option_names=["-h", "--help"])
@@ -650,15 +650,12 @@ def cli(output, summary, password, include_all, gains, gains_112a, force_pdfmine
             output_filename=None if output_ext in (".csv", ".json") else output,
         )
 
-    if output_ext == ".csv" and isinstance(data, NSDLCASData):
-        console.print(
-            "[bold red]Error![/] - CSV output is not supported for NSDL / CDSL "
-            "statements. Use a .json output file instead."
-        )
-        sys.exit(1)
     if output_ext in (".csv", ".json"):
         if output_ext == ".csv":
-            if summary or data.cas_type == CASFileType.SUMMARY.name:
+            if isinstance(data, NSDLCASData):
+                description = "Generating holdings CSV file..."
+                conv_fn = cas2csv_holdings
+            elif summary or data.cas_type == CASFileType.SUMMARY.name:
                 description = "Generating summary CSV file..."
                 conv_fn = cas2csv_summary
             else:

@@ -71,8 +71,8 @@ data = casparser.read_cas_pdf("/path/to/cas/file.pdf", "password")
 # Get data in json format
 json_str = casparser.read_cas_pdf("/path/to/cas/file.pdf", "password", output="json")
 
-# Get csv string format (CAMS/KFintech only): transactions for a detailed
-# statement, holdings for a summary statement
+# Get csv string format: transactions for a detailed CAMS/KFintech statement,
+# holdings for a summary or an NSDL/CDSL statement
 csv_str = casparser.read_cas_pdf("/path/to/cas/file.pdf", "password", output="csv")
 ```
 
@@ -344,8 +344,9 @@ casparser /path/to/cas.pdf -p password -g -o pdf_parsed.csv
 1. `json` - complete parsed data is exported in json format (including investor info)
 2. `csv` - Summary info is exported in csv format if the input file is a summary statement or if
    a summary flag (`-s/--summary`) is passed as argument to the CLI. Otherwise, full
-   transaction history is included in the export. Not supported for NSDL/CDSL statements;
-   use `json` for those.
+   transaction history is included in the export. For an NSDL/CDSL statement, the holdings
+   are exported, one row each: shares, mutual funds, bonds and NPS (`kind`), with empty
+   columns where the statement doesn't print a value.
    If `-g` flag is present, two additional files '{basename}-gains-summary.csv',
    '{basename}-gains-detailed.csv' are created with the capital-gains data. If the
    statement contains inter-folio gift transfers, a '{basename}-gifts.csv' is also
