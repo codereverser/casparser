@@ -823,7 +823,7 @@ class CapitalGainsReport:
         fy_transactions = sorted(
             list(
                 filter(
-                    lambda x: (x.fy == fy and x.type == "EQUITY" and x.gain_type == GainType.LTCG),
+                    lambda x: x.fy == fy and x.type == "EQUITY" and x.gain_type == GainType.LTCG,
                     self.gains,
                 )
             ),
