@@ -15,6 +15,9 @@
   always wrote the transactions CSV, which has no rows for a CAMS/KFintech
   SUMMARY statement. It now returns the summary CSV, as the CLI does.
   (#178)
+- **CAMS/KFintech detailed: "Gift" in a scheme name is not a gift.** A switch or
+  purchase whose description names a scheme such as `Children's Gift Fund` was
+  classified as `GIFT_IN` or `GIFT_OUT`, so its gains were missing.
 - **CSV output for NSDL/CDSL statements is refused clearly.** It isn't
   supported, but `read_cas_pdf(output="csv")` failed with an `AttributeError`
   and the CLI saved JSON into the `.csv` file. The API now raises `ValueError`,

@@ -82,6 +82,23 @@ class TestTransactionType:
             Decimal("1"),
         ) == (TransactionType.SEGREGATION, None)
 
+    def test_gift(self):
+        for description in (
+            "Gifting of units-TO Folio No: 12345678901",
+            "Gifting of units - From Folio No.87654321",
+            "Gift of Units",
+        ):
+            assert get_transaction_type(description, Decimal(100))[0] == TransactionType.GIFT_IN
+            assert get_transaction_type(description, Decimal(-100))[0] == TransactionType.GIFT_OUT
+
+    def test_gift_in_scheme_name(self):
+        for description, units, expected in (
+            ("Switch Out - To HDFC Children's Gift Fund", -100, TransactionType.SWITCH_OUT),
+            ("Switch In - From Children's Gift Fund", 100, TransactionType.SWITCH_IN),
+            ("SIP Purchase - Child Care Gift Plan", 100, TransactionType.PURCHASE_SIP),
+        ):
+            assert get_transaction_type(description, Decimal(units))[0] == expected
+
     def test_unknown_zero_units(self):
         assert get_transaction_type("***Random text***", Decimal("0")) == (
             TransactionType.UNKNOWN,
