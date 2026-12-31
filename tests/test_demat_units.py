@@ -373,7 +373,7 @@ class TestCDSLHelpers:
             _cell("INF209K01S38", 112.3, 230),
             _cell("1040936382", 167.2, 300),
             _cell("DIRECT", 219.0, 360),
-            _cell("ARN\x02", 222.8, 380),
+            _cell("ARN-", 222.8, 380),
             _cell("11.343", 269.4, 410),
             _cell("95.6053", 299.6, 460),
             _cell("1,000.00", 348.1, 510),
@@ -1305,33 +1305,49 @@ def _mf_row(columns):
     return block
 
 
+def test_line_end_hyphen_is_read_from_a_pdf(tmp_path):
+    """PDFium reports the hyphen of "LIMITED-" / "EQUITY SHARES" as U+0002."""
+    import ctypes
+
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw
+
+    doc = raw.FPDF_CreateNewDocument()
+    page = raw.FPDFPage_New(doc, 0, 595, 842)
+    for y, text in [(700, "FICTIVA LIMITED-"), (691, "EQUITY SHARES OF RS 1/-")]:
+        obj = raw.FPDFPageObj_NewTextObj(doc, b"Helvetica", ctypes.c_float(8))
+        buf = ctypes.create_string_buffer((text + "\0").encode("utf-16-le"))
+        raw.FPDFText_SetText(obj, ctypes.cast(buf, ctypes.POINTER(raw.FPDF_WCHAR)))
+        raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, 60, y)
+        raw.FPDFPage_InsertObject(page, obj)
+    raw.FPDFPage_GenerateContent(page)
+    raw.FPDF_ClosePage(page)
+    path = tmp_path / "wrapped.pdf"
+    pdfium.PdfDocument(doc).save(path)
+
+    (atoms,) = pageobj_p.extract_atoms(str(path), "")
+    assert [a.text.strip() for a in atoms] == ["FICTIVA LIMITED-", "EQUITY SHARES OF RS 1/-"]
+    cell = _join_column_atoms(atoms)
+    assert pageobj_p.one_line(cell) == "FICTIVA LIMITED-EQUITY SHARES OF RS 1/-"
+
+
 class TestLineEndHyphenISIN:
-    """Recover an ISIN wrapped at pdfium's U+0002 marker (issue #163)."""
+    """Recover an ISIN wrapped at a line-end hyphen (issue #163)."""
 
     @pytest.mark.parametrize(
         "name, isin",
         [
             (
                 ["FFCDG - Fictiva Flexi Cap Fund - Direct", "Plan - Growth"],
-                ["INF000K01A\x02", "B8"],
+                ["INF000K01A-", "B8"],
             ),
             # A soft hyphen continues the second line.
             (
                 ["FFCDG - Fictiva Flexi Cap Fund - Direct", "Plan - Growth"],
-                ["INF\x02", f"000K01{SOFT_HYPHEN}", "AB8"],
+                ["INF-", f"000K01{SOFT_HYPHEN}", "AB8"],
             ),
-            # Embedded and final U+0002 in the name.
-            (
-                ["FFCDG - FICTIVA MF\x02 FICTIVA FLEXI CAP", "FUND-DIRECT PLAN-GROWTH\x02"],
-                ["INF000K01A\x02", "B8"],
-            ),
-            # U+0002 at the end of a continued name line.
-            (["FFCDG - FICTIVA MF\x02", "FICTIVA FLEXI CAP FUND"], ["INF000K01A\x02", "B8"]),
-            # U+FFFE marker from page-text extraction.
-            (
-                ["FFCDG - Fictiva Flexi Cap Fund - Direct", "Plan - Growth"],
-                ["INF000K01A\ufffe", "B8"],
-            ),
+            # The name ends in a hyphen too.
+            (["FFCDG - FICTIVA FLEXI CAP", "FUND-DIRECT PLAN-GROWTH-"], ["INF000K01A-", "B8"]),
         ],
     )
     def test_wrapped_isin_is_rejoined(self, name, isin):
@@ -1345,20 +1361,34 @@ class TestLineEndHyphenISIN:
         assert mf.balance == Decimal("100.000")
         assert mf.value == Decimal("2500.00")
 
-    @pytest.mark.parametrize("isin", [["INF000K01AB8"], ["INF000K01A\x02", "B8"]])
+    def test_wrapped_name_joins_at_its_hyphen(self):
+        block = _mf_row(
+            {
+                22.0: ["FFCDG - FICTIVA MF-", "FICTIVA FLEXI CAP -", "GROWTH"],
+                112.0: ["INF000K01AB8"],
+            }
+        )
+        mf = cdsl_p._parse_mf_holdings_row(block, {})
+        assert mf.name == "FFCDG - FICTIVA MF-FICTIVA FLEXI CAP - GROWTH"
+        # The name can also be split over two cells.
+        assert pageobj_p.one_line("AFTER SUB-", " DIVISION OF\nRS 1/-", "", "EACH") == (
+            "AFTER SUB-DIVISION OF RS 1/- EACH"
+        )
+
+    @pytest.mark.parametrize("isin", [["INF000K01AB8"], ["INF000K01A-", "B8"]])
     def test_isin_wins_over_wrapped_name(self, isin):
         # The indented name cell can also rejoin into a checksum-valid ISIN.
         block = _mf_row(
             {
                 22.0: ["FFCDG - Fictiva Infra Green Fund -"],
-                60.0: ["INFRAGREEN\x02", "13"],
+                60.0: ["INFRAGREEN-", "13"],
                 112.0: isin,
             }
         )
         mf = cdsl_p._parse_mf_holdings_row(block, {})
         assert mf is not None
         assert mf.isin == "INF000K01AB8"
-        assert mf.name == "FFCDG - Fictiva Infra Green Fund - INFRAGREEN\x02 13"
+        assert mf.name == "FFCDG - Fictiva Infra Green Fund - INFRAGREEN-13"
         assert mf.folio == "1234567890"
         assert mf.balance == Decimal("100.000")
         assert mf.value == Decimal("2500.00")
@@ -1366,9 +1396,9 @@ class TestLineEndHyphenISIN:
     @pytest.mark.parametrize(
         "isin",
         [
-            pytest.param(["INF000K01A\x02", "B7"], id="bad-check-digit"),
-            pytest.param(["INF000K01A\x02", "B\uff18"], id="non-ascii-check-digit"),
-            pytest.param(["INF000K01A\x02B8"], id="inline-marker"),
+            pytest.param(["INF000K01A-", "B7"], id="bad-check-digit"),
+            pytest.param(["INF000K01A-", "B\uff18"], id="non-ascii-check-digit"),
+            pytest.param(["INF000K01A-B8"], id="inline-marker"),
         ],
     )
     def test_invalid_wrapped_isin_is_rejected(self, isin):
@@ -1533,7 +1563,7 @@ class TestMissingISINMFHoldings:
         block = _mf_row(
             {
                 22.0: ["32Z - Aditya Birla Sun Life Corporate Bond Fund"],
-                112.0: ["INF209K01S\x02", "37"],
+                112.0: ["INF209K01S-", "37"],
             }
         )
         assert cdsl_p._parse_mf_holdings_row(block, {}) is None

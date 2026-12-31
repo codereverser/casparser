@@ -34,6 +34,10 @@
 - **CAMS/KFintech: a hyphen at the end of a line is read as `-`.** It came out
   as the character U+FFFE in transaction descriptions and scheme names, which
   XML parsers reject. (#150, #186)
+- **NSDL/CDSL: names that wrap at a hyphen are read correctly.** The hyphen came
+  out as the control character U+0002 followed by a space; `LIMITED-` /
+  `EQUITY SHARES` is now `LIMITED-EQUITY SHARES`. XML parsers reject the control
+  character. (#150)
 
 ## 1.5.1
 

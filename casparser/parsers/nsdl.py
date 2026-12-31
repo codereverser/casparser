@@ -49,7 +49,7 @@ from casparser.types import (
 
 from . import pageobj
 from ._investor import extract_nsdl_cdsl_investor
-from .pageobj import Block, Cell
+from .pageobj import Block, Cell, one_line
 
 # --- patterns ---
 
@@ -628,7 +628,7 @@ def _parse_equity_row(block: Block, detailed: bool = False) -> Optional[Equity]:
         return None
     isin = first_token
 
-    name_cell = block.cells[1].text.replace("\n", " ").strip() if len(block.cells) > 1 else None
+    name_cell = one_line(block.cells[1].text) if len(block.cells) > 1 else None
 
     numerics = [c.text.strip() for c in block.cells[2:] if _looks_numeric(c.text)]
     if len(numerics) < 3:
@@ -670,7 +670,7 @@ def _parse_summary_mf_row(block: Block) -> Optional[MutualFund]:
     if not ISIN_RE.match(first):
         return None
     isin = first
-    name = block.cells[1].text.replace("\n", " ").strip() if len(block.cells) > 1 else None
+    name = one_line(block.cells[1].text) if len(block.cells) > 1 else None
     numerics = [c.text.strip() for c in block.cells[2:] if _looks_numeric(c.text)]
     if len(numerics) < 3:
         return None
@@ -810,17 +810,13 @@ def _partition_mf_holdings_row(block: Block) -> Optional[dict]:
 
     name: Optional[str] = None
     if isin_idx > 0:
-        name_parts = [
-            c.text.replace("\n", " ").strip() for c in block.cells[:isin_idx] if c.text.strip()
-        ]
-        if name_parts:
-            name = " ".join(name_parts) or None
+        name = one_line(*(c.text for c in block.cells[:isin_idx])) or None
 
     idx = isin_idx + 1
     if name is None and idx < len(block.cells):
         cell = block.cells[idx]
         if not _is_folio_token(cell.text) and not _looks_numeric(cell.text):
-            name = cell.text.replace("\n", " ").strip() or None
+            name = one_line(cell.text) or None
             idx += 1
 
     folio: Optional[str] = None
@@ -1114,7 +1110,7 @@ def _parse_detailed_mf_row(block: Block) -> Optional[MutualFund]:
     if not INF_ISIN_RE.match(first):
         return None
     isin = first
-    name = block.cells[1].text.replace("\n", " ").strip() if len(block.cells) > 1 else None
+    name = one_line(block.cells[1].text) if len(block.cells) > 1 else None
     numerics = [c.text.strip() for c in block.cells[2:] if _looks_numeric(c.text)]
     if len(numerics) < 3:
         return None
@@ -1157,7 +1153,7 @@ def _parse_bond_summary_row(block: Block) -> Optional[Bond]:
 
     name = None
     if "name" in by_col:
-        name = " ".join(c.text.replace("\n", " ").strip() for c in by_col["name"]).strip() or None
+        name = one_line(*(c.text for c in by_col["name"])) or None
 
     coupon_rate: Optional[Decimal] = None
     coupon_frequency: Optional[str] = None
@@ -1165,7 +1161,7 @@ def _parse_bond_summary_row(block: Block) -> Optional[Bond]:
         if _looks_numeric(c.text):
             coupon_rate = _opt_decimal(c.text)
         else:
-            txt = c.text.replace("\n", " ").strip()
+            txt = one_line(c.text)
             if txt:
                 coupon_frequency = txt
 
@@ -1201,7 +1197,7 @@ def _parse_bond_detailed_row(block: Block) -> Optional[Bond]:
     if not ISIN_RE.match(first):
         return None
     isin = first
-    name = block.cells[1].text.replace("\n", " ").strip() if len(block.cells) > 1 else None
+    name = one_line(block.cells[1].text) if len(block.cells) > 1 else None
     numerics = [c.text.strip() for c in block.cells[2:] if _looks_numeric(c.text)]
     if len(numerics) < 3:
         return None
