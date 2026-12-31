@@ -18,10 +18,14 @@
 - **Schedule 112A and quarterly gains include equity schemes without a type.**
   When a scheme's type is not known, it is worked out from its transactions.
   These two reports ignored that, so equity gains were missing from 112A and
-  listed as debt in the quarterly split.
+  listed as debt in the quarterly split. Figures change for affected schemes.
+  (#185)
 - **CAMS/KFintech detailed: "Gift" in a scheme name is not a gift.** A switch or
   purchase whose description names a scheme such as `Children's Gift Fund` was
-  classified as `GIFT_IN` or `GIFT_OUT`, so its gains were missing.
+  classified as `GIFT_IN` or `GIFT_OUT`, so its gains were missing. (#184)
+- **Gift counterparty folios keep their suffix.** `gift_folio` is now
+  `12124203 / 63` when the statement prints it that way, matching the folio
+  header; it was cut to `12124203`. (#179)
 - **CSV output for NSDL/CDSL statements is refused clearly.** It isn't
   supported, but `read_cas_pdf(output="csv")` failed with an `AttributeError`
   and the CLI saved JSON into the `.csv` file. The API now raises `ValueError`,
