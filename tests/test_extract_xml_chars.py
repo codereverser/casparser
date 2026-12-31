@@ -1,9 +1,10 @@
 """PDFium character filtering for XML 1.0 compatibility (issue #150).
 
-PDFium's text API emits U+FFFE for line-end hyphens / unmapped glyphs and
-passes C0 control characters (e.g. U+0001, U+000B, U+000C, U+001F) straight
-through. All of those are illegal in XML 1.0 and make downstream XML parsers
-fail with `not well-formed (invalid token)`.
+PDFium's text API reports a hyphen at the end of a line as U+FFFE and passes C0
+control characters (e.g. U+0001, U+000B, U+000C, U+001F) straight through. All
+of those are illegal in XML 1.0 and make downstream XML parsers fail with
+`not well-formed (invalid token)`. The hyphen is read as "-"; the controls are
+dropped.
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ def _text_op(x: int, y: int, text: str) -> bytes:
     return f"1 0 0 1 {x} {y} Tm ({escaped}) Tj\n".encode("ascii")
 
 
-def test_detailed_misc_row_drops_pdfium_fffe(tmp_path):
+def test_detailed_misc_row_keeps_line_end_hyphen(tmp_path):
     """A line-ending hyphen in a wrapped MISC row makes PDFium emit U+FFFE."""
     lines = [
         (30, 815, "Email Id: test@example.com"),
@@ -80,7 +81,7 @@ def test_detailed_misc_row_drops_pdfium_fffe(tmp_path):
     data = cams_detailed.parse(str(path), "")
     (txn,) = data.folios[0].schemes[0].transactions
     assert "\ufffe" not in txn.description
-    assert txn.description == "***Registration of Nominee Updated***"
+    assert txn.description == "***Registration of Nominee- Updated***"
     # Must be accepted by an XML 1.0 parser without `not well-formed (invalid token)`.
     assert ET.fromstring(f"<d>{txn.description}</d>").text == txn.description
 
