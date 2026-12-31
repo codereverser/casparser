@@ -46,12 +46,17 @@ REINVEST_RE = re.compile(r"reinvest", re.I)
 # tolerated — lets both RTAs classify consistently as SWITCH_IN / SWITCH_OUT.
 STP_RE = re.compile(r"\bs\s*t\s*p\b|systematic\s+transfer", re.I)
 
+# A transfer of units as a gift ("Gifting of units-TO Folio No: ..."), but not
+# a scheme name in a switch or purchase, such as "Children's Gift Fund".
+GIFT_RE = re.compile(r"\bgift(?!\s+(?:fund|plan)\b)", re.I)
+
 # Counterparty folio embedded in a gift transfer description. Both RTAs
 # name the other folio but punctuate differently — KFin uses a colon
 # ("Folio No: 12345678901"), CAMS a dot ("Folio No.87654321") — so accept
 # either separator. Used to link a donor's GIFT_OUT to the donee's GIFT_IN
 # across two CAS files.
-GIFT_FOLIO_RE = re.compile(r"Folio\s+No\s*[:.]\s*(\d+)", re.I)
+# Keep the optional sub-account suffix and its spacing, as in FOLIO_LINE_RE.
+GIFT_FOLIO_RE = re.compile(r"Folio\s+No\s*[:.]\s*(\d+(?:\s*/\s*\d+)?)", re.I)
 
 # A row that undoes an earlier one. Units < 0 undo a purchase (a bounced
 # SIP instalment); units > 0 restore units an earlier row removed, such as
@@ -99,7 +104,7 @@ def get_transaction_type(
         else:
             txn_type = TransactionType.MISC
     elif units > 0:
-        if "gift" in description:
+        if GIFT_RE.search(description):
             txn_type = TransactionType.GIFT_IN
         elif REVERSAL_RE.search(description):
             txn_type = TransactionType.REVERSAL
@@ -125,7 +130,7 @@ def get_transaction_type(
         else:
             txn_type = TransactionType.PURCHASE
     elif units < 0:
-        if "gift" in description:
+        if GIFT_RE.search(description):
             txn_type = TransactionType.GIFT_OUT
         elif REVERSAL_RE.search(description):
             txn_type = TransactionType.REVERSAL
