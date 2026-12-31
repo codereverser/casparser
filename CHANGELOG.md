@@ -26,6 +26,9 @@
 - **Gift counterparty folios keep their suffix.** `gift_folio` is now
   `12124203 / 63` when the statement prints it that way, matching the folio
   header; it was cut to `12124203`. (#179)
+- **CAMS/KFintech: a hyphen at the end of a line is read as `-`.** It came out
+  as the character U+FFFE in transaction descriptions and scheme names, which
+  XML parsers reject. (#150, #186)
 - **CSV output for NSDL/CDSL statements is refused clearly.** It isn't
   supported, but `read_cas_pdf(output="csv")` failed with an `AttributeError`
   and the CLI saved JSON into the `.csv` file. The API now raises `ValueError`,
