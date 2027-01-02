@@ -183,8 +183,16 @@
     "DematOwner": {
       "properties": {
         "PAN": {
-          "title": "Pan",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pan"
         },
         "name": {
           "title": "Name",
@@ -192,8 +200,7 @@
         }
       },
       "required": [
-        "name",
-        "PAN"
+        "name"
       ],
       "title": "DematOwner",
       "type": "object"

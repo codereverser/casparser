@@ -144,7 +144,9 @@ class CASData(BaseModel):
 
 class DematOwner(BaseModel):
     name: str
-    PAN: str
+    # Older templates print the holder name(s) on the cover but no PAN
+    # anywhere in the statement, so None means "not printed" there.
+    PAN: Optional[str] = None
 
 
 class Equity(BaseModel):

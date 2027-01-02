@@ -85,6 +85,10 @@ PERIOD_RE = re.compile(
 
 DEMAT_TYPE_RE = re.compile(r"^(CDSL|NSDL)\s+Demat\s+Account\s*$", re.I)
 PAN_RE = re.compile(r"(.+?)\s*\(\s*PAN\s*:\s*([^)]+?)\s*\)", re.I)
+# Cover-page holder field on older templates (#180 follow-up): the label
+# may share a cell with the name(s), sit in its own cell/block, or head
+# the summary table's name column (value printed below it, same column).
+COVER_NAME_RE = re.compile(r"Name\s*/\s*Joint\s+Names?\s*\(\s*s\s*\)\s*:?\s*(.*)", re.I | re.S)
 
 # Page-2 summary row carries `DP Id: <dp> Client Id : <client>`
 # (whitespace around the colons varies).
@@ -451,6 +455,12 @@ def parse_cdsl(
     no_roster = not ordered_accounts
     first_page = 2 if no_roster else 3
 
+    # No roster means no PAN owners were harvested either. Older templates
+    # print the holder name(s) on page 1 instead, with no PAN anywhere, so
+    # fall back to those (name-only) for on-demand accounts.
+    if no_roster and not pending_owners:
+        pending_owners = _cover_owners(blocks)
+
     # Phase 2: scheme-code → (ISIN, UCC, folio, name) map from the
     # descriptive MF blocks that follow the roster page. Their page
     # span depends on how many MF folios the investor holds; we
@@ -739,6 +749,57 @@ def _mf_folios_account_from_summary(block: Block, owners: List[DematOwner]) -> D
         equities=[],
         mutual_funds=[],
     )
+
+
+def _cover_owners(blocks: List[Block]) -> List[DematOwner]:
+    """Holder name(s) from the page-1 `Name/Joint Name(s)` field.
+
+    Older templates print no PAN anywhere, so entries are name-only
+    unless a `(PAN:...)` happens to be printed after a name. Joint
+    holders are split on newlines and on ` & ` within a line. Returns
+    [] when the field is absent or carries no name."""
+    page1 = [b for b in blocks if b.page == 1]
+    for idx, block in enumerate(page1):
+        for cell_idx, cell in enumerate(block.cells):
+            m = COVER_NAME_RE.search(cell.text)
+            if not m:
+                continue
+            parts = [m.group(1).strip()]
+            if not any(parts) and len(block.cells) == 2 and cell_idx == 0:
+                # Label | value row.
+                parts.append(block.cells[1].text.strip())
+            if not any(parts):
+                # Label alone, or the header of the summary table's name
+                # column: the value is the first cell below it in the
+                # same column (x-ranges overlap), skipping labelled
+                # fields (text carrying a colon).
+                for below in page1[idx + 1 :]:
+                    hit = next(
+                        (
+                            c.text.strip()
+                            for c in below.cells
+                            if c.text.strip()
+                            and ":" not in c.text
+                            and max(c.x_left, cell.x_left) < min(c.x_right, cell.x_right)
+                        ),
+                        None,
+                    )
+                    if hit:
+                        parts = [hit]
+                        break
+            owners: List[DematOwner] = []
+            for line in "\n".join(p for p in parts if p).splitlines():
+                for part in re.split(r"\s*&\s*", line.strip().strip(",")):
+                    part = part.strip().rstrip(":").strip()
+                    if not part:
+                        continue
+                    pan = None
+                    if pm := PAN_RE.search(part):
+                        part, pan = pm.group(1).strip(), pm.group(2).strip()
+                    if part:
+                        owners.append(DematOwner(name=one_line(part), PAN=pan))
+            return owners
+    return []
 
 
 # --- helpers ---

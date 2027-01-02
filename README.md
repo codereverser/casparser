@@ -254,7 +254,7 @@ Demat statements return holdings (no transactions), grouped per demat account:
     client_id: string | null,
     folios: number,                      // count of MF folios in the account
     balance: decimal,                    // total account valuation
-    owners: { name: string, PAN: string }[],
+    owners: { name: string, PAN: string | null }[], // PAN null when not printed (older templates)
     equities: {
       isin: string, name: string | null,
       num_shares: decimal, price: decimal, value: decimal,
