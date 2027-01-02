@@ -2386,6 +2386,33 @@ class TestCoverOwners:
         owners = cdsl_p._cover_owners(blocks)
         assert [o.name for o in owners] == ["PRIYA EXAMPLE", "JOHN EXAMPLE"]
 
+    def test_summary_table_name_column(self):
+        # Real 2017 layout: the label heads the summary table's first
+        # column, and the name sits below it in that column, in a later
+        # block than the first account row.
+        blocks = [
+            _block(
+                _cell("Name/Joint Name (s)", 61, 169, 662, 650),
+                _cell("Portfolio Valuation (In Rupees)", 240, 400, 662, 650),
+                _cell("View Statement", 455, 535, 662, 650),
+                page=1,
+            ),
+            _block(
+                _cell("CDSL Demat Accounts", 190, 305, 642, 630),
+                _cell("31,680.96", 399, 447, 643, 631),
+                page=1,
+            ),
+            _block(
+                _cell("PRIYA EXAMPLE", 44, 160, 621, 609),
+                _cell("NSDL Demat Accounts", 190, 306, 628, 616),
+                _cell("Mutual Fund Folios", 190, 288, 613, 601),
+                _cell("2,20,670.70", 390, 447, 614, 602),
+                page=1,
+            ),
+        ]
+        owners = cdsl_p._cover_owners(blocks)
+        assert [(o.name, o.PAN) for o in owners] == [("PRIYA EXAMPLE", None)]
+
     def test_label_alone_value_in_next_block(self):
         blocks = [
             _block(_cell("Name/Joint Name(s)"), page=1),

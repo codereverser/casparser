@@ -86,8 +86,9 @@ PERIOD_RE = re.compile(
 DEMAT_TYPE_RE = re.compile(r"^(CDSL|NSDL)\s+Demat\s+Account\s*$", re.I)
 PAN_RE = re.compile(r"(.+?)\s*\(\s*PAN\s*:\s*([^)]+?)\s*\)", re.I)
 # Cover-page holder field on older templates (#180 follow-up): the label
-# may share a cell with the name(s), or sit in its own cell/block.
-COVER_NAME_RE = re.compile(r"Name\s*/\s*Joint\s+Name\(s\)\s*:?\s*(.*)", re.I | re.S)
+# may share a cell with the name(s), sit in its own cell/block, or head
+# the summary table's name column (value printed below it, same column).
+COVER_NAME_RE = re.compile(r"Name\s*/\s*Joint\s+Names?\s*\(\s*s\s*\)\s*:?\s*(.*)", re.I | re.S)
 
 # Page-2 summary row carries `DP Id: <dp> Client Id : <client>`
 # (whitespace around the colons varies).
@@ -764,15 +765,28 @@ def _cover_owners(blocks: List[Block]) -> List[DematOwner]:
             if not m:
                 continue
             parts = [m.group(1).strip()]
-            parts.extend(c.text.strip() for c in block.cells[cell_idx + 1 :])
-            if not any(parts) and idx + 1 < len(page1):
-                # Label alone in its block: the value is the next block's
-                # first cell, unless that cell is itself a labelled field.
-                nxt = page1[idx + 1]
-                if nxt.cells:
-                    first = nxt.cells[0].text.strip()
-                    if ":" not in first:
-                        parts = [first]
+            if not any(parts) and len(block.cells) == 2 and cell_idx == 0:
+                # Label | value row.
+                parts.append(block.cells[1].text.strip())
+            if not any(parts):
+                # Label alone, or the header of the summary table's name
+                # column: the value is the first cell below it in the
+                # same column (x-ranges overlap), skipping labelled
+                # fields (text carrying a colon).
+                for below in page1[idx + 1 :]:
+                    hit = next(
+                        (
+                            c.text.strip()
+                            for c in below.cells
+                            if c.text.strip()
+                            and ":" not in c.text
+                            and max(c.x_left, cell.x_left) < min(c.x_right, cell.x_right)
+                        ),
+                        None,
+                    )
+                    if hit:
+                        parts = [hit]
+                        break
             owners: List[DematOwner] = []
             for line in "\n".join(p for p in parts if p).splitlines():
                 for part in re.split(r"\s*&\s*", line.strip().strip(",")):
