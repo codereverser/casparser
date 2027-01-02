@@ -15,7 +15,10 @@
   `AttributeError`, and the CLI saved JSON in the `.csv` file. (#181, #183)
 - **Older CDSL statements.** Statements without a `CAS ID:` line and page-2
   account summary (seen from 2017) are parsed. Their account balances are added
-  up from the holdings, which `parse_warnings` says. (#180, #182)
+  up from the holdings, which `parse_warnings` says. Their accounts also get
+  the holder name(s) from page 1's `Name/Joint Name(s)` field as
+  name-only `owners` entries (`PAN: null`, as the statement prints no PAN).
+  (#180, #182)
 
 ### Fixed
 

@@ -2317,3 +2317,91 @@ class TestCDSLWithoutRoster:
         data = self._parse(monkeypatch, summary, *section)
         assert [(a.client_id, a.equities) for a in data.accounts] == [("00000009", [])]
         assert data.parse_warnings == []
+
+    def test_cover_owners_populate_on_demand_accounts(self, monkeypatch):
+        # No page-2 PAN owners (#180 follow-up): page 1 prints the holder
+        # name, with no PAN anywhere, so on-demand accounts get a
+        # name-only owner.
+        data = self._parse(
+            monkeypatch,
+            (1, (20, "Name/Joint Name(s)"), (160, "PRIYA EXAMPLE")),
+            *self.SECTION,
+            (3, (20, "MUTUAL FUND UNITS HELD AS ON 31-03-2017")),
+            self.FUND,
+        )
+        demat, funds = data.accounts
+        assert [(o.name, o.PAN) for o in demat.owners] == [("PRIYA EXAMPLE", None)]
+        assert [(o.name, o.PAN) for o in funds.owners] == [("PRIYA EXAMPLE", None)]
+
+    def test_page2_pan_owners_take_precedence_over_cover(self, monkeypatch):
+        data = self._parse(
+            monkeypatch,
+            (1, (20, "Name/Joint Name(s) : PRIYA EXAMPLE")),
+            (2, (20, "PRIYA EXAMPLE (PAN:ABCDE1234F)")),
+            *self.SECTION,
+        )
+        (demat,) = data.accounts
+        assert [(o.name, o.PAN) for o in demat.owners] == [("PRIYA EXAMPLE", "ABCDE1234F")]
+
+    def test_cover_owners_ignored_when_roster_present(self, monkeypatch):
+        summary = (
+            2,
+            (20, "CDSL Demat Account"),
+            (120, "OTHER BROKING\nDP Id:12000000 Client Id:00000009"),
+            (300, "0"),
+            (400, "0.00"),
+        )
+        data = self._parse(
+            monkeypatch,
+            (1, (20, "Name/Joint Name(s) : PRIYA EXAMPLE")),
+            summary,
+        )
+        assert data.accounts[0].owners == []
+
+
+class TestCoverOwners:
+    """`_cover_owners`: page-1 `Name/Joint Name(s)` layouts."""
+
+    def test_label_and_value_cells(self):
+        blocks = [_block(_cell("Name/Joint Name(s)"), _cell("PRIYA EXAMPLE"), page=1)]
+        owners = cdsl_p._cover_owners(blocks)
+        assert [(o.name, o.PAN) for o in owners] == [("PRIYA EXAMPLE", None)]
+
+    def test_single_cell_joint_names(self):
+        blocks = [_block(_cell("Name/Joint Name(s) : PRIYA EXAMPLE & JOHN EXAMPLE"), page=1)]
+        owners = cdsl_p._cover_owners(blocks)
+        assert [(o.name, o.PAN) for o in owners] == [
+            ("PRIYA EXAMPLE", None),
+            ("JOHN EXAMPLE", None),
+        ]
+
+    def test_joint_holders_on_separate_lines(self):
+        blocks = [
+            _block(
+                _cell("Name/Joint Name(s)"),
+                _cell("PRIYA EXAMPLE\nJOHN EXAMPLE"),
+                page=1,
+            )
+        ]
+        owners = cdsl_p._cover_owners(blocks)
+        assert [o.name for o in owners] == ["PRIYA EXAMPLE", "JOHN EXAMPLE"]
+
+    def test_label_alone_value_in_next_block(self):
+        blocks = [
+            _block(_cell("Name/Joint Name(s)"), page=1),
+            _block(_cell("PRIYA EXAMPLE"), page=1),
+        ]
+        owners = cdsl_p._cover_owners(blocks)
+        assert [o.name for o in owners] == ["PRIYA EXAMPLE"]
+
+    def test_pan_printed_after_name_is_kept(self):
+        blocks = [_block(_cell("Name/Joint Name(s) : PRIYA EXAMPLE (PAN:ABCDE1234F)"), page=1)]
+        owners = cdsl_p._cover_owners(blocks)
+        assert [(o.name, o.PAN) for o in owners] == [("PRIYA EXAMPLE", "ABCDE1234F")]
+
+    def test_absent_field_returns_nothing(self):
+        blocks = [_block(_cell("Some other cover field"), page=1)]
+        assert cdsl_p._cover_owners(blocks) == []
+        # Only page 1 is scanned — the roster lives on page 2.
+        blocks = [_block(_cell("Name/Joint Name(s) : PRIYA EXAMPLE"), page=2)]
+        assert cdsl_p._cover_owners(blocks) == []
