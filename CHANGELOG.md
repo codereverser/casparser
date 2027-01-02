@@ -13,6 +13,9 @@
   `mutual_fund`, `bond` or `nps`) with its account, ISIN, units, price, value
   and, when printed, cost and profit/loss. The API used to fail with an
   `AttributeError`, and the CLI saved JSON in the `.csv` file. (#181, #183)
+- **Older CDSL statements.** Statements without a `CAS ID:` line and page-2
+  account summary (seen from 2017) are parsed. Their account balances are added
+  up from the holdings, which `parse_warnings` says. (#180, #182)
 
 ### Fixed
 

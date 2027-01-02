@@ -38,6 +38,17 @@ _MOBILE_RE = re.compile(r"Mobile\s*:\s*([+\d]+)", re.I)
 _PHONE_RE = re.compile(r"^\s*Phone\s+Off\s*:", re.I)
 _PINCODE_RE = re.compile(r"^\s*(?:Pin\s*code|PINCODE)\s*:\s*\d+", re.I)
 _ID_MARKER_RE = re.compile(r"^\s*(?:CAS|NSDL)\s*ID\s*:", re.I)
+# Older NSDL / CDSL templates: lines printed above the investor's name, and the
+# first line of whatever follows the investor block.
+_OLD_HEADER_RE = re.compile(
+    r"central depository|national securities|consolidated account|investments|convenient"
+    r"|secure|summary of|account details|(?:cdsl|nsdl) demat|mf details|about cdsl|cin\s*:"
+    r"|\b(?:wing|notes)\b",
+    re.I,
+)
+_OLD_BLOCK_END_RE = re.compile(
+    r"total portfolio value|dp name|holding statement|statement of", re.I
+)
 
 
 def _left_column_atoms(atoms: List[Atom]) -> List[Atom]:
@@ -177,6 +188,22 @@ def extract_nsdl_cdsl_investor(
         address_lines.append(text)
         if _PINCODE_RE.match(text):
             break
+
+    if not seen_marker:
+        # Older templates print no marker (#180): depository header lines, then
+        # the name and address.
+        for atom in block:
+            text = atom.text.strip()
+            if not name and _OLD_HEADER_RE.search(text):
+                continue
+            if _OLD_BLOCK_END_RE.search(text):
+                break
+            if not name:
+                name = text
+                continue
+            address_lines.append(text)
+            if _PINCODE_RE.match(text) or text.lower() == "india":
+                break
 
     if not name:
         raise CASParseError(

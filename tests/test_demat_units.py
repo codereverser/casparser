@@ -12,6 +12,8 @@ import pytest
 import casparser.parsers.cdsl as cdsl_p
 import casparser.parsers.nsdl as nsdl_p
 import casparser.parsers.pageobj as pageobj_p
+from casparser.exceptions import CASParseError
+from casparser.parsers._investor import extract_nsdl_cdsl_investor
 from casparser.parsers.pageobj import (
     SOFT_HYPHEN,
     Atom,
@@ -2151,3 +2153,167 @@ class TestAmcCodeLookupLimits:
         self._db(db, [("Fictiva Liquid Fund - Growth", "INFZ90K01LQ6", "LQ")])
         monkeypatch.setenv("CASPARSER_ISIN_DB", str(db))
         assert cdsl_p.resolve_isin_by_amc_code("LQ", "Other House Equity Fund") is None
+
+
+# ------------------------------------------------- older-template investor block
+
+
+def _investor_atom(text: str, y_top: float) -> Atom:
+    return Atom(10.0, 190.0, y_top, y_top - 10.0, text, "Helvetica", stream_seq=0)
+
+
+def _page2(*lines: str) -> list:
+    """Atoms for page 2 (index 1), top line first."""
+    return [[], [_investor_atom(t, 700.0 - 20 * i) for i, t in enumerate(lines)]]
+
+
+class TestCDSLInvestorBlockFallback:
+    """Older CDSL/NSDL templates print no `CAS ID:` marker: depository
+    header lines are followed directly by name + address + `PINCODE:`."""
+
+    def test_older_template_without_marker(self):
+        info = extract_nsdl_cdsl_investor(
+            "unused.pdf",
+            "pw",
+            _atoms=_page2(
+                "Central Depository Services (India) Limited",
+                "Consolidated Account Statement",
+                "Summary of Account Details",
+                "JANE EXAMPLE",
+                "1 Example Street",
+                "Exampletown",
+                "PINCODE: 560001",
+                "DP Name : Example DP",
+            ),
+        )
+        assert info.name == "JANE EXAMPLE"
+        assert info.address == "1 Example Street\nExampletown\nPINCODE: 560001"
+        assert info.email == "" and info.mobile == ""
+
+    def test_marker_path_unchanged(self):
+        info = extract_nsdl_cdsl_investor(
+            "unused.pdf",
+            "pw",
+            _atoms=_page2(
+                "CAS ID: 12345",
+                "JANE EXAMPLE",
+                "1 Example Street",
+                "PINCODE: 110001",
+            ),
+        )
+        assert info.name == "JANE EXAMPLE"
+        assert info.address == "1 Example Street\nPINCODE: 110001"
+
+    def test_header_only_block_raises(self):
+        with pytest.raises(CASParseError):
+            extract_nsdl_cdsl_investor(
+                "unused.pdf",
+                "pw",
+                _atoms=_page2(
+                    "Central Depository Services (India) Limited",
+                    "Consolidated Account Statement",
+                ),
+            )
+
+    def test_address_keeps_words_that_also_appear_in_the_header(self):
+        info = extract_nsdl_cdsl_investor(
+            "unused.pdf",
+            "pw",
+            _atoms=_page2(
+                "A Wing, 25th Floor",
+                "Consolidated Account Statement of Investments",
+                "JOHN EWING",
+                "B WING, 2 EXAMPLE STREET",
+                "PINCODE: 400001",
+            ),
+        )
+        assert info.name == "JOHN EWING"
+        assert info.address == "B WING, 2 EXAMPLE STREET\nPINCODE: 400001"
+
+
+class TestCDSLWithoutRoster:
+    """Older CDSL templates have no page-2 account summary (#180)."""
+
+    SECTION = [
+        (2, (20, "DP Name : FICTIVA BROKING LTD BO ID : 1200000000000001")),
+        (2, (20, "HOLDING STATEMENT AS ON 31-03-2017")),
+        (
+            2,
+            (20, "INE000A01010"),
+            (90, "FICTIVA LTD"),
+            *[(200 + 40 * i, "0.000") for i in range(9)],
+        ),
+    ]
+
+    @staticmethod
+    def _parse(monkeypatch, *rows):
+        blocks = [
+            Block(page, [Cell(x, x + 40, 500, 490, text, []) for x, text in cells])
+            for page, *cells in rows
+        ]
+        monkeypatch.setattr(cdsl_p.pageobj, "extract_atoms", lambda *a, **k: [])
+        monkeypatch.setattr(cdsl_p.pageobj, "blocks_from_atoms", lambda atoms: blocks)
+        monkeypatch.setattr(
+            cdsl_p,
+            "extract_nsdl_cdsl_investor",
+            lambda *a, **k: InvestorInfo(name="Test", email="", address="", mobile=""),
+        )
+        monkeypatch.setattr(
+            cdsl_p,
+            "_parse_holdings_row",
+            lambda b: (
+                ("INE000A01010", "FICTIVA LTD", Decimal(10), Decimal(100), Decimal("1000.00"))
+                if b.cells[0].text == "INE000A01010"
+                else None
+            ),
+        )
+        return cdsl_p.parse_cdsl("unused.pdf", "")
+
+    FUND = (
+        3,
+        (20, "FF1 - Fictiva Flexi Cap Fund - Direct Plan - Growth"),
+        (112, "INF000K01AB8"),
+        (167, "1234567890"),
+        (219, "DIRECT"),
+        (269, "100.000"),
+        (299, "25.0000"),
+        (348, "2,000.00"),
+        (398, "2,500.00"),
+    )
+
+    def test_accounts_are_created_from_their_sections(self, monkeypatch):
+        data = self._parse(
+            monkeypatch,
+            (2, (20, "PRIYA EXAMPLE (PAN:ABCDE1234F)")),
+            *self.SECTION,
+            (3, (20, "MUTUAL FUND UNITS HELD AS ON 31-03-2017")),
+            self.FUND,
+        )
+        demat, funds = data.accounts
+        assert (demat.type, demat.name) == ("CDSL Demat Account", "FICTIVA BROKING LTD")
+        assert (demat.dp_id, demat.client_id) == ("12000000", "00000001")
+        assert (demat.folios, demat.balance) == (1, Decimal("1000.00"))
+        assert [e.isin for e in demat.equities] == ["INE000A01010"]
+        assert (funds.type, funds.folios, funds.balance) == (
+            "Mutual Fund Folios",
+            1,
+            Decimal("2500.00"),
+        )
+        # A fund's folio is its own, never the demat client ID.
+        assert [m.folio for m in funds.mutual_funds] == ["1234567890"]
+        # Balances added up from the holdings can't confirm them.
+        (warning,) = data.parse_warnings
+        assert "No account summary was found" in warning
+
+    def test_a_section_missing_from_the_roster_is_still_skipped(self, monkeypatch):
+        summary = (
+            2,
+            (20, "CDSL Demat Account"),
+            (120, "OTHER BROKING\nDP Id:12000000 Client Id:00000009"),
+            (300, "0"),
+            (400, "0.00"),
+        )
+        section = [(3, *cells) for _, *cells in self.SECTION]
+        data = self._parse(monkeypatch, summary, *section)
+        assert [(a.client_id, a.equities) for a in data.accounts] == [("00000009", [])]
+        assert data.parse_warnings == []
