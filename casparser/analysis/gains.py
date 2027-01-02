@@ -477,16 +477,24 @@ class FIFOUnits:
         )
 
     def _undone_transactions(self) -> set:
-        """Pair reversals with the latest earlier sale or bonus allotment
-        of opposite units and amount. For bonuses, missing and zero amounts
-        both mean no payment. Unpaired positive reversals remain purchases."""
+        """Pair reversals with the latest earlier purchase, sale, or bonus
+        allotment of opposite units and amount. For bonuses, missing and zero
+        amounts both mean no payment. Unpaired positive reversals remain
+        purchases."""
         undone = set()
         candidates = []
-        for txn in sorted(self._original_transactions, key=lambda x: x.date):
+        for txn in sorted(
+            self._original_transactions,
+            key=lambda x: (x.date, x.type == TransactionType.REVERSAL),
+        ):
             if txn.units is None:
                 continue
             if txn.type == TransactionType.BONUS or (
-                txn.type in SALE_TXNS and txn.amount is not None
+                txn.amount is not None
+                and (
+                    txn.type in SALE_TXNS
+                    or (txn.type in PURCHASE_TXNS and txn.type != TransactionType.REVERSAL)
+                )
             ):
                 candidates.append(txn)
             elif txn.type == TransactionType.REVERSAL:

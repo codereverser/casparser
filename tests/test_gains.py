@@ -22,7 +22,7 @@ from casparser.analysis.gains import (
     get_fund_type,
 )
 from casparser.analysis.utils import CII, get_fin_year
-from casparser.enums import CASFileType, FileType, TransactionType
+from casparser.enums import CASFileType, FileType, GainType, TransactionType
 from casparser.exceptions import GainsError
 from casparser.types import (
     CASData,
@@ -1090,6 +1090,128 @@ class TestUnitsWithoutPurchase:
         assert report.has_gains() is False
         assert len(report.errors) == 1
         assert "transmitted-out" in report.errors[0][1]
+
+
+class TestPurchaseReversal:
+    """Negative reversals dated on or after their purchase. (issue #158)"""
+
+    fund = Fund("F", "12345", "INF123456789", "EQUITY")
+
+    @pytest.mark.parametrize("order", [(0, 1, 2, 3), (3, 2, 1, 0), (0, 3, 2, 1)])
+    def test_later_reversal_undoes_earlier_purchase(self, order):
+        """A later dishonoured SIP cancels the earlier instalment rather
+        than leaving a phantom lot that shifts STCG into LTCG."""
+        transactions = [
+            _txn(
+                date(2024, 1, 10),
+                "SIP Purchase - Instalment 1",
+                "1000.00",
+                "100.000",
+                "10.00",
+                TransactionType.PURCHASE_SIP,
+            ),
+            _txn(
+                date(2024, 1, 15),
+                "SIP Purchase - Cheque Dishonoured - Instalment 1",
+                "-1000.00",
+                "-100.000",
+                "10.00",
+                TransactionType.REVERSAL,
+            ),
+            _txn(
+                date(2024, 8, 10),
+                "SIP Purchase - Instalment 2",
+                "1200.00",
+                "100.000",
+                "12.00",
+                TransactionType.PURCHASE_SIP,
+            ),
+            _txn(
+                date(2025, 3, 10),
+                "Redemption",
+                "-1500.00",
+                "-100.000",
+                "15.00",
+                TransactionType.REDEMPTION,
+            ),
+        ]
+        ordered = [transactions[i] for i in order]
+        fifo = FIFOUnits(self.fund, ordered)
+        assert len(fifo.gains) == 1
+        gain = fifo.gains[0]
+        assert gain.purchase_date == date(2024, 8, 10)
+        assert gain.sale_date == date(2025, 3, 10)
+        assert gain.units == Decimal("100.000")
+        assert gain.gain_type == GainType.STCG
+        assert gain.stcg == Decimal("300.00")
+        assert gain.ltcg == Decimal("0.00")
+        assert fifo.balance == Decimal("0")
+        assert _cas_with_transactions(ordered).has_error() is False
+
+    @pytest.mark.parametrize("reversal_count", [1, 2])
+    def test_reversal_pairs_each_latest_earlier_purchase_once(self, reversal_count):
+        purchases = [
+            _txn(dt, "SIP Purchase", "500", "50", "10", TransactionType.PURCHASE_SIP)
+            for dt in (date(2024, 1, 1), date(2024, 2, 1), date(2024, 8, 1))
+        ]
+        reversals = [
+            _txn(date(2024, 3, 1), "Dishonoured", "-500", "-50", "10", TransactionType.REVERSAL)
+            for _ in range(reversal_count)
+        ]
+        fifo = FIFOUnits(self.fund, [purchases[2], *reversals, purchases[0], purchases[1]])
+        expected_dates = [date(2024, 1, 1), date(2024, 8, 1)][reversal_count - 1 :]
+        assert [lot[0] for lot in fifo.transactions] == expected_dates
+        assert fifo.balance == 50 * len(expected_dates)
+
+    @pytest.mark.parametrize(
+        "txn_type",
+        [
+            TransactionType.PURCHASE,
+            TransactionType.PURCHASE_SIP,
+            TransactionType.DIVIDEND_REINVEST,
+            TransactionType.SWITCH_IN,
+            TransactionType.SWITCH_IN_MERGER,
+        ],
+    )
+    def test_later_reversal_pairs_all_purchase_types(self, txn_type):
+        buy = _txn(date(2024, 1, 10), "Buy", "1000", "100", "10", txn_type)
+        rev = _txn(date(2024, 1, 15), "Rev", "-1000", "-100", "10", TransactionType.REVERSAL)
+        fifo = FIFOUnits(self.fund, [rev, buy])
+        assert list(fifo.transactions) == []
+        assert fifo.balance == Decimal("0")
+
+    def test_same_date_reversal_ignores_input_order(self):
+        buy = _txn(date(2024, 1, 10), "Buy", "1000", "100", "10", TransactionType.PURCHASE)
+        rev = _txn(date(2024, 1, 10), "Rev", "-1000", "-100", "10", TransactionType.REVERSAL)
+        assert FIFOUnits(self.fund, [rev, buy]).balance == Decimal("0")
+
+        sell = _txn(date(2024, 2, 10), "Sell", "-1200", "-100", "12", TransactionType.REDEMPTION)
+        srev = _txn(date(2024, 2, 10), "Rev", "1200", "100", "12", TransactionType.REVERSAL)
+        fifo = FIFOUnits(self.fund, [buy, srev, sell])
+        assert fifo.gains == []
+        assert [lot[0] for lot in fifo.transactions] == [date(2024, 1, 10)]
+        assert fifo.balance == Decimal("100")
+
+    def test_later_reversal_preserves_other_purchase_on_reversal_date(self):
+        first = _txn(date(2024, 1, 10), "SIP 1", "1000", "100", "10", TransactionType.PURCHASE_SIP)
+        second = _txn(date(2024, 1, 15), "SIP 2", "1200", "100", "12", TransactionType.PURCHASE_SIP)
+        rev = _txn(date(2024, 1, 15), "Rev", "-1000", "-100", "10", TransactionType.REVERSAL)
+        fifo = FIFOUnits(self.fund, [first, second, rev])
+        assert list(fifo.transactions) == [(date(2024, 1, 15), Decimal("100"), Decimal("12"), 0)]
+        assert fifo.balance == Decimal("100")
+
+    def test_unpaired_or_bonus_conflicting_reversal(self):
+        buy = _txn(date(2024, 1, 10), "Buy", "1000", "100", "10", TransactionType.PURCHASE)
+        bonus = _txn(date(2024, 1, 12), "Bonus", None, "100", None, TransactionType.BONUS)
+        partial = _txn(date(2024, 1, 15), "Rev", "-500", "-50", "10", TransactionType.REVERSAL)
+        fifo = FIFOUnits(self.fund, [buy, partial])
+        assert fifo.balance == Decimal("100")
+        assert fifo.invested == Decimal("1000")
+
+        match = _txn(date(2024, 1, 15), "Rev", "-1000", "-100", "10", TransactionType.REVERSAL)
+        fifo = FIFOUnits(self.fund, [buy, bonus, match])
+        assert list(fifo.transactions) == [(date(2024, 1, 12), Decimal("100"), Decimal("0"), 0)]
+        assert fifo.balance == Decimal("100")
 
 
 class TestDetailedGainsCSV:
